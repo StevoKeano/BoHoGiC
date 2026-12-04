@@ -1,0 +1,7 @@
+tests/
+cloudflare/
+package.json
+package-lock.json
+.git/
+.gitignore
+.assetsignore

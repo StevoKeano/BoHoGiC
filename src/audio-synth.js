@@ -32,7 +32,17 @@ export function createAudioSynth({ AudioContextClass, navigatorObj } = {}) {
   let workshop = null;
   let muted = false;
 
+  // Chromium grumbles when the acoustics workshop wakes or the actuator twitches
+  // before the steward has laid a hand on the console — stay asleep until the
+  // user-activation ledger reports a gesture, unless the workshop already hums
+  function firstGesturePending() {
+    const activationLedger = hapticChannel && hapticChannel.userActivation;
+    if (!activationLedger || activationLedger.hasBeenActive !== false) return false;
+    return !(workshop && workshop.state === 'running');
+  }
+
   function powerUpWorkshop() {
+    if (firstGesturePending()) return workshop;
     if (!workshop && typeof WorkshopClass === 'function') {
       workshop = new WorkshopClass();
     }
@@ -55,7 +65,7 @@ export function createAudioSynth({ AudioContextClass, navigatorObj } = {}) {
   }
 
   function sendHapticPulse(pattern) {
-    if (muted) return;
+    if (muted || firstGesturePending()) return;
     if (hapticChannel && typeof hapticChannel.vibrate === 'function') {
       try {
         hapticChannel.vibrate(pattern);
@@ -163,6 +173,7 @@ export function createAudioSynth({ AudioContextClass, navigatorObj } = {}) {
     unlock,
     setMuted,
     isMuted,
+    sendHapticPulse,
     playHarvest,
     playDividend,
     playBrownout,

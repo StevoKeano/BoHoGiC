@@ -236,3 +236,49 @@ test('bare construction falls back to ambient globals without throwing', () => {
   synth.playPermitFriction();
   assert.equal(synth.isMuted(), false);
 });
+
+// --- pre-gesture courtesy (Chromium warns on audio/haptics before first input) ---------
+
+test('a pending first gesture keeps the acoustics workshop asleep and the actuator still', () => {
+  const rig = makeAudioRig();
+  rig.navigatorObj.userActivation = { hasBeenActive: false };
+  const synth = createAudioSynth(rig);
+  synth.unlock();
+  synth.playHarvest();
+  synth.playDividend();
+  synth.sendHapticPulse([20]);
+  assert.equal(rig.builtContexts.length, 0, 'no workshop until the steward touches the console');
+  assert.equal(rig.hapticPulses.length, 0, 'no haptic twitch before the first gesture');
+});
+
+test('an earned first gesture opens the workshop and haptics as normal', () => {
+  const rig = makeAudioRig();
+  rig.navigatorObj.userActivation = { hasBeenActive: true };
+  const synth = createAudioSynth(rig);
+  synth.unlock();
+  synth.playHarvest();
+  synth.sendHapticPulse([20]);
+  assert.equal(rig.builtContexts.length, 1);
+  assert.ok(rig.hapticPulses.length >= 1);
+});
+
+test('an already-running workshop keeps playing even if the activation ledger later dims', () => {
+  const rig = makeAudioRig();
+  rig.navigatorObj.userActivation = { hasBeenActive: true };
+  const synth = createAudioSynth(rig);
+  synth.unlock();
+  rig.navigatorObj.userActivation.hasBeenActive = false;
+  synth.playDividend();
+  assert.ok(rig.lastContext().oscillators.length >= 3, 'running workshop rides on');
+  assert.ok(rig.hapticPulses.length >= 1, 'haptics ride on once the workshop is awake');
+});
+
+test('rehearsal rigs without a userActivation ledger play on undisturbed', () => {
+  const rig = makeAudioRig(); // no userActivation on the navigator double
+  const synth = createAudioSynth(rig);
+  synth.unlock();
+  synth.playHarvest();
+  synth.sendHapticPulse([10]);
+  assert.equal(rig.builtContexts.length, 1);
+  assert.ok(rig.hapticPulses.length >= 1);
+});

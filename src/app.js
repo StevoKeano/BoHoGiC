@@ -24,6 +24,9 @@ import {
   mountIncubatorScene,
   startARScanner,
 } from './spatial-3d.js';
+import { sanitizeStyleFilter } from './spatial.js';
+
+export { sanitizeStyleFilter };
 
 // --- commons constants -------------------------------------------------------------
 
@@ -165,6 +168,17 @@ if (maplibregl) {
     zoom: 16.5,
     pitch: 60,
     attributionControl: true,
+  });
+
+  // the vector gauntlets shipped with the chart style compare against
+  // properties some tiles omit, so the chart worker grumbles mid-sweep —
+  // re-shield every layer's gauntlet whenever a style lands
+  map.on('style.load', () => {
+    for (const layer of map.getStyle()?.layers || []) {
+      if (Array.isArray(layer.filter)) {
+        map.setFilter(layer.id, sanitizeStyleFilter(layer.filter));
+      }
+    }
   });
 
   // patch any missing POI sprite wells with a transparent pixel so the chart

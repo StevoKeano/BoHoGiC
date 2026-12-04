@@ -4,6 +4,7 @@ import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { sanitizeStyleFilter } from '../src/spatial.js';
 
 const surveyPlot = resolve(fileURLToPath(import.meta.url), '../..');
 
@@ -141,4 +142,59 @@ test('the extrusion blueprint never smuggles a phantom filter and POI sprite wel
     body.includes("map.on('styleimagemissing'"),
     'missing POI sprites should be patched with a transparent pixel'
   );
+});
+
+// --- chart gauge maintenance (sanitizeStyleFilter) ------------------------------------
+
+test('sanitizeStyleFilter shields numeric gauntlets with coalesced lookups', () => {
+  assert.deepEqual(
+    sanitizeStyleFilter(['<', ['get', 'height_m'], 20]),
+    ['<', ['coalesce', ['get', 'height_m'], 999999], 20]
+  );
+  assert.deepEqual(
+    sanitizeStyleFilter(['<=', 'render_height', 12]),
+    ['<=', ['coalesce', ['get', 'render_height'], 999999], 12]
+  );
+  assert.deepEqual(
+    sanitizeStyleFilter(['>', ['get', 'floors'], 3]),
+    ['>', ['coalesce', ['get', 'floors'], -999999], 3]
+  );
+  assert.deepEqual(
+    sanitizeStyleFilter(['>=', 'year_built', 1990]),
+    ['>=', ['coalesce', ['get', 'year_built'], -999999], 1990]
+  );
+});
+
+test('sanitizeStyleFilter descends compound gauntlets and leaves calm filters and scalars alone', () => {
+  assert.deepEqual(
+    sanitizeStyleFilter([
+      'all',
+      ['<', ['get', 'height_m'], 20],
+      ['==', ['get', 'kind'], 'roof'],
+      ['any', ['>', 'slope', 4], ['!', ['has', 'material']]],
+    ]),
+    [
+      'all',
+      ['<', ['coalesce', ['get', 'height_m'], 999999], 20],
+      ['==', ['get', 'kind'], 'roof'],
+      ['any', ['>', ['coalesce', ['get', 'slope'], -999999], 4], ['!', ['has', 'material']]],
+    ]
+  );
+  assert.equal(sanitizeStyleFilter(null), null);
+  assert.deepEqual(sanitizeStyleFilter(['==', ['get', 'x'], 5]), ['==', ['get', 'x'], 5]);
+  const shielded = sanitizeStyleFilter(['<', ['get', 'h'], 20]);
+  assert.deepEqual(sanitizeStyleFilter(shielded), shielded, 'shielding must be idempotent');
+});
+
+test('the console re-harnesses chart layer gauntlets on every style load', async () => {
+  const { body } = await probeFeed('/src/app.js');
+  assert.ok(
+    body.includes("from './spatial.js'"),
+    'app.js should carry the chart gauge keeper aboard'
+  );
+  assert.ok(
+    body.includes("map.on('style.load'"),
+    'the console should re-harness layer filters whenever a style lands'
+  );
+  assert.ok(body.includes('sanitizeStyleFilter(layer.filter)'), 'layer gauntlets should be shielded');
 });

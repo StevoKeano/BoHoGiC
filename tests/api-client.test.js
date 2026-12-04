@@ -106,6 +106,13 @@ test('fetchSectorPOIs dispatches a four-tag Overpass survey within 600m', async 
   await fetchSectorPOIs(ATX.lat, ATX.lon, { fetchImpl, storage: ledger, nowMs: () => 0 });
   assert.equal(log.length, 1);
   assert.equal(log[0].url, 'https://overpass-api.de/api/interpreter');
+  assert.match(
+    log[0].init.headers['Content-Type'],
+    /^application\/x-www-form-urlencoded/,
+    'overpass queries must ride a standard form-encoded post'
+  );
+  assert.equal(log[0].init.headers['Accept'], '*/*');
+  assert.ok(String(log[0].init.body).startsWith('data='), 'query must ride the data= form field');
   const surveyQuery = decodeURIComponent(String(log[0].init.body).replace(/^data=/, ''));
   assert.match(surveyQuery, /"leisure"="park"/);
   assert.match(surveyQuery, /"power"="substation"/);
@@ -184,23 +191,23 @@ test('fetchSectorPOIs re-surveys once the sector cache ages past 24h', async () 
   assert.equal(log.length, 2);
 });
 
-test('fetchSectorPOIs fails over to the private-coffee mirror on 429', async () => {
+test('fetchSectorPOIs fails over to the kumi-systems mirror on 429', async () => {
   const { fetchImpl, log } = makeRelayLog([
     { fragment: 'overpass-api.de', reply: () => ({ ok: false, status: 429, json: async () => ({}) }) },
-    { fragment: 'overpass.private.coffee', reply: relayAnswer(overpassPayload) },
+    { fragment: 'overpass.kumi.systems', reply: relayAnswer(overpassPayload) },
   ]);
   const { ledger } = makeLedgerDoubles();
   const nodes = await fetchSectorPOIs(ATX.lat, ATX.lon, { fetchImpl, storage: ledger, nowMs: () => 0 });
   assert.equal(log.length, 2);
   assert.ok(log[0].url.startsWith('https://overpass-api.de/api/interpreter'));
-  assert.ok(log[1].url.startsWith('https://overpass.private.coffee/api/interpreter'));
+  assert.ok(log[1].url.startsWith('https://overpass.kumi.systems/api/interpreter'));
   assert.equal(nodes.length, 4);
 });
 
 test('fetchSectorPOIs fails over to the mirror on a 504 gateway timeout', async () => {
   const { fetchImpl, log } = makeRelayLog([
     { fragment: 'overpass-api.de', reply: () => ({ ok: false, status: 504, json: async () => ({}) }) },
-    { fragment: 'overpass.private.coffee', reply: relayAnswer(overpassPayload) },
+    { fragment: 'overpass.kumi.systems', reply: relayAnswer(overpassPayload) },
   ]);
   const { ledger } = makeLedgerDoubles();
   const nodes = await fetchSectorPOIs(ATX.lat, ATX.lon, { fetchImpl, storage: ledger, nowMs: () => 0 });
@@ -211,7 +218,7 @@ test('fetchSectorPOIs fails over to the mirror on a 504 gateway timeout', async 
 test('fetchSectorPOIs fails over when the primary relay outright rejects', async () => {
   const { fetchImpl, log } = makeRelayLog([
     { fragment: 'overpass-api.de', reply: () => { throw new Error('relay refused'); } },
-    { fragment: 'overpass.private.coffee', reply: relayAnswer(overpassPayload) },
+    { fragment: 'overpass.kumi.systems', reply: relayAnswer(overpassPayload) },
   ]);
   const { ledger } = makeLedgerDoubles();
   const nodes = await fetchSectorPOIs(ATX.lat, ATX.lon, { fetchImpl, storage: ledger, nowMs: () => 0 });
@@ -219,16 +226,48 @@ test('fetchSectorPOIs fails over when the primary relay outright rejects', async
   assert.equal(nodes.length, 4);
 });
 
-test('fetchSectorPOIs with both relays dark reports an empty census and caches nothing', async () => {
-  const { fetchImpl, log } = makeRelayLog([
+// a survey post with both far relays running dark
+function makeDarkRelayRounds() {
+  return makeRelayLog([
     { fragment: 'overpass-api.de', reply: () => ({ ok: false, status: 500, json: async () => ({}) }) },
-    { fragment: 'overpass.private.coffee', reply: () => ({ ok: false, status: 500, json: async () => ({}) }) },
+    { fragment: 'overpass.kumi.systems', reply: () => ({ ok: false, status: 500, json: async () => ({}) }) },
   ]);
+}
+
+test('fetchSectorPOIs projects four deterministic local anchors when both relays run dark', async () => {
+  const firstRound = makeDarkRelayRounds();
+  const first = await fetchSectorPOIs(ATX.lat, ATX.lon, {
+    fetchImpl: firstRound.fetchImpl,
+    storage: makeLedgerDoubles().ledger,
+    nowMs: () => 0,
+  });
+  const secondRound = makeDarkRelayRounds();
+  const second = await fetchSectorPOIs(ATX.lat, ATX.lon, {
+    fetchImpl: secondRound.fetchImpl,
+    storage: makeLedgerDoubles().ledger,
+    nowMs: () => 0,
+  });
+  assert.equal(secondRound.log.length, 2, 'both relays should be probed before projecting anchors');
+  assert.equal(first.length, 4);
+  assert.deepEqual(second, first, 'local anchors must be deterministic per berth');
+  assert.equal(new Set(first.map((node) => node.resource)).size, 4);
+  assert.deepEqual(
+    new Set(first.map((node) => node.resource)),
+    new Set(['biomass', 'community_credit', 'high_voltage_salvage', 'solar_copper'])
+  );
+  for (const node of first) {
+    assert.ok(Math.abs(node.lat - ATX.lat) < 0.002, 'local anchors sit a short walk from the berth');
+    assert.ok(Math.abs(node.lon - ATX.lon) < 0.002);
+    assert.ok(Number.isFinite(node.amount) && node.amount > 0);
+  }
+});
+
+test('local fallback anchors never stain the survey ledger cache', async () => {
+  const { fetchImpl } = makeDarkRelayRounds();
   const { ledger, writes } = makeLedgerDoubles();
   const nodes = await fetchSectorPOIs(ATX.lat, ATX.lon, { fetchImpl, storage: ledger, nowMs: () => 0 });
-  assert.deepEqual(nodes, []);
-  assert.equal(log.length, 2);
-  assert.equal(writes.length, 0);
+  assert.equal(nodes.length, 4);
+  assert.equal(writes.length, 0, 'projected anchors must not masquerade as a live survey');
 });
 
 // --- live weather feed -----------------------------------------------------------

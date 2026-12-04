@@ -12,7 +12,7 @@ const CONDITIONS_CACHE_TTL_MS = 900000;
 const GAZETTEER_MIN_SPACING_MS = 1200;
 
 const OVERPASS_PRIMARY_FEED = 'https://overpass-api.de/api/interpreter';
-const OVERPASS_MIRROR_FEED = 'https://overpass.private.coffee/api/interpreter';
+const OVERPASS_MIRROR_FEED = 'https://overpass.kumi.systems/api/interpreter';
 const CONDITIONS_FEED_ENDPOINT = 'https://api.open-meteo.com/v1/forecast';
 const ELEVATION_GAUGE_ENDPOINT = 'https://api.open-meteo.com/v1/elevation';
 const PHOTON_GAZETTEER_ENDPOINT = 'https://photon.komoot.io/reverse';
@@ -141,6 +141,28 @@ function classifySurveyFeature(feature) {
   };
 }
 
+// when both far survey relays run dark or rate-limit, the sector still carries
+// a modest homestead harvest: solarpunk anchors projected a short walk around
+// the steward's berth, deterministic so repeat surveys tell the same story
+const LOCAL_ANCHOR_ROSTER = [
+  { kind: 'rooftop', stockpile: 'solar_copper', dLat: 0.0009, dLon: 0.0006 },
+  { kind: 'substation', stockpile: 'high_voltage_salvage', dLat: -0.0007, dLon: 0.0011 },
+  { kind: 'cistern', stockpile: 'biomass', dLat: -0.0011, dLon: -0.0004 },
+  { kind: 'microgrid', stockpile: 'community_credit', dLat: 0.0004, dLon: -0.0012 },
+];
+
+function projectLocalSurveyAnchors(lat, lon) {
+  const berthSeed = Math.abs(Math.round(lat * 1e6) * 31 + Math.round(lon * 1e6) * 7);
+  return LOCAL_ANCHOR_ROSTER.map((anchor, berth) => ({
+    id: `local/${berthSeed}-${berth}`,
+    type: anchor.kind,
+    resource: anchor.stockpile,
+    lat: lat + anchor.dLat,
+    lon: lon + anchor.dLon,
+    amount: 120 + ((berthSeed + berth * 37) % 400),
+  }));
+}
+
 export async function fetchSectorPOIs(lat, lon, { fetchImpl, storage, nowMs } = {}) {
   const transport = resolveRelayTransport(fetchImpl);
   const ledger = resolveFieldLedger(storage);
@@ -155,13 +177,18 @@ export async function fetchSectorPOIs(lat, lon, { fetchImpl, storage, nowMs } = 
   const surveyInit = {
     method: 'POST',
     body: 'data=' + encodeURIComponent(draftSectorSurveyQuery(lat, lon)),
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    // form-encoded post with an open accept line — the bare content type drew
+    // 406 refusals from the survey relays
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+      Accept: '*/*',
+    },
   };
   let surveyPayload = await relayPayload(OVERPASS_PRIMARY_FEED, transport, surveyInit);
   if (!surveyPayload) {
     surveyPayload = await relayPayload(OVERPASS_MIRROR_FEED, transport, surveyInit);
   }
-  if (!surveyPayload) return [];
+  if (!surveyPayload) return projectLocalSurveyAnchors(lat, lon);
 
   const features = Array.isArray(surveyPayload.elements) ? surveyPayload.elements : [];
   const resourceNodes = features.map(classifySurveyFeature).filter((node) => node !== null);

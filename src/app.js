@@ -15,6 +15,8 @@ import {
   fetchLiveWeather,
   fetchParcelElevation,
   reverseGeocodeSector,
+  fetchRemoteSector,
+  postParcelClaim,
 } from './api-client.js';
 import { createAudioSynth } from './audio-synth.js';
 import {
@@ -27,6 +29,7 @@ import {
 
 const HOME_BASE = [-97.975, 30.355];
 const LEDGER_KEY = 'bohogic:commons-ledger';
+const PLAYER_ID_KEY = 'bohogic_player_id';
 const STAKE_COST = 150;
 const HARVEST_RADIUS_M = 40;
 const SCANNER_RADIUS_M = 120;
@@ -120,6 +123,27 @@ let lastSectorKey = null;
 let incubatorHandle = null;
 let scannerHandle = null;
 
+// the steward badge presented to the edge commons ledger — minted once and
+// etched into the local vault so the same stewardship survives browser restarts
+function forgeStewardBadge() {
+  const fresh =
+    globalThis.crypto?.randomUUID?.() ??
+    `steward-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e9).toString(36)}`;
+  try {
+    const vault = globalThis.localStorage;
+    if (vault) {
+      const etched = vault.getItem(PLAYER_ID_KEY);
+      if (etched) return etched;
+      vault.setItem(PLAYER_ID_KEY, fresh);
+    }
+  } catch {
+    // vault dark — the badge only lives for this session
+  }
+  return fresh;
+}
+
+const playerId = forgeStewardBadge();
+
 const synth = createAudioSynth();
 globalThis.addEventListener('pointerdown', () => synth.unlock(), { once: true });
 
@@ -202,6 +226,21 @@ if (maplibregl) {
     source: 'commons-rings',
     filter: ['==', ['get', 'ringKind'], 'parcel'],
     paint: { 'line-color': '#33c98b', 'line-width': 1.2, 'line-dasharray': [1, 2] },
+  });
+
+  map.addLayer({
+    id: 'neighbor-parcels',
+    type: 'fill',
+    source: 'commons-rings',
+    filter: ['==', ['get', 'ringKind'], 'neighbor-parcel'],
+    paint: { 'fill-color': '#e2874f', 'fill-opacity': 0.07 },
+  });
+  map.addLayer({
+    id: 'neighbor-fenceline',
+    type: 'line',
+    source: 'commons-rings',
+    filter: ['==', ['get', 'ringKind'], 'neighbor-parcel'],
+    paint: { 'line-color': '#e2874f', 'line-width': 1, 'line-dasharray': [2, 3] },
   });
 
   map.addSource('resource-nodes', { type: 'geojson', data: emptyFeatureCollection() });
@@ -371,6 +410,30 @@ async function runSectorSurvey() {
   };
   const source = map?.getSource('resource-nodes');
   if (source) source.setData(census);
+
+  // cross-check the edge commons ledger so stakes filed by fellow stewards
+  // surface on the shared sector map; a dark wire simply keeps the solo census
+  const filedLedger = await fetchRemoteSector(lastSectorKey);
+  let neighborArrived = false;
+  for (const filedParcel of filedLedger.parcels) {
+    const parcelId = filedParcel.parcel_id ?? filedParcel.id;
+    const owner = filedParcel.owner ?? filedParcel.owner_player_id ?? 'neighboring steward';
+    if (!parcelId || owner === playerId) continue;
+    if (state.parcels.some((parcel) => parcel.id === parcelId)) continue;
+    state.parcels.push({
+      id: parcelId,
+      lat: Number(filedParcel.lat ?? surveyPosition.lat),
+      lon: Number(filedParcel.lon ?? surveyPosition.lng),
+      elevation: Number(filedParcel.elevation ?? 100),
+      owner,
+      neighbor: true,
+      integrity: Number(filedParcel.integrity ?? 60),
+      nodes: [],
+    });
+    neighborArrived = true;
+  }
+  if (neighborArrived) renderRings();
+
   const place = await reverseGeocodeSector(surveyPosition.lat, surveyPosition.lng);
   if (place) {
     document.getElementById('hud-weather').dataset.place = place.label;
@@ -408,6 +471,17 @@ async function stakeCurrentParcel() {
   synth.playDividend();
   saveLedger(state);
   renderAll();
+
+  // file the claim deed with the edge commons ledger in the background —
+  // local stewardship never waits on the wire
+  postParcelClaim({
+    sector_id: sectorKey,
+    parcel_id: sectorKey,
+    player_id: playerId,
+    lat: quant.lat,
+    lon: quant.lon,
+    policy_snapshot: { ...state.policies },
+  });
 }
 
 function raiseStructure(blueprintKey, berth) {
@@ -465,7 +539,16 @@ function renderRings() {
     geometry: { type: 'LineString', coordinates: circlePolygon(surveyPosition.lng, surveyPosition.lat, SCANNER_RADIUS_M).coordinates[0] },
   });
   for (const parcel of state.parcels) {
-    if (parcel.owner !== 'player') continue;
+    if (parcel.owner !== 'player') {
+      // stakes filed by fellow stewards on the edge ledger — worn amber so the
+      // commons grid shows shared occupation at a glance
+      features.push({
+        type: 'Feature',
+        properties: { ringKind: 'neighbor-parcel' },
+        geometry: sectorSquareGeometry(parcel.lat, parcel.lon),
+      });
+      continue;
+    }
     features.push({
       type: 'Feature',
       properties: { ringKind: 'parcel' },

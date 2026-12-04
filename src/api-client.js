@@ -302,3 +302,72 @@ export async function reverseGeocodeSector(lat, lon, { fetchImpl, storage, nowMs
   writeLedgerEntry(ledger, gazetteerCacheKey, gazetteerEntry);
   return gazetteerEntry;
 }
+
+// --- edge commons relay (workers edge + d1 stewardship ledger) ---------------------
+
+// The edge relay posts shared sector ledgers so every steward's stakes and
+// standings converge on one commons grid. All edge reads degrade to a solo
+// survey when the wire is dark — the homestead never waits on the relay.
+export const EDGE_API_BASE = 'https://bohogic-edge.ppsel03.workers.dev';
+
+async function readEdgePacket(transport, endpoint, relayInit) {
+  try {
+    const response = await transport(endpoint, relayInit);
+    if (!response || response.ok !== true) return null;
+    return await response.json();
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchRemoteSector(sectorId, { fetchImpl, baseUrl = EDGE_API_BASE } = {}) {
+  const transport = resolveRelayTransport(fetchImpl);
+  const packet = await readEdgePacket(
+    transport,
+    `${baseUrl}/api/sector?sector_id=${encodeURIComponent(sectorId)}`
+  );
+  if (!packet) return { sector_id: sectorId, parcels: [], offline: true };
+  return {
+    sector_id: packet.sector_id ?? sectorId,
+    parcels: Array.isArray(packet.parcels) ? packet.parcels : [],
+  };
+}
+
+export async function postParcelClaim(claimPayload, { fetchImpl, baseUrl = EDGE_API_BASE } = {}) {
+  const transport = resolveRelayTransport(fetchImpl);
+  try {
+    const response = await transport(`${baseUrl}/api/claim`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(claimPayload),
+    });
+    if (!response) return { ok: false, status: 0, error: 'edge relay dark' };
+    let packet = null;
+    try {
+      packet = await response.json();
+    } catch {
+      packet = null;
+    }
+    if (response.ok === true) return { ...(packet ?? {}), ok: true };
+    return {
+      ok: false,
+      status: response.status ?? 0,
+      error: (packet && packet.error) || 'edge relay balked at the claim deed',
+    };
+  } catch {
+    return { ok: false, status: 0, error: 'edge relay wire dark' };
+  }
+}
+
+export async function fetchSectorLeaderboard(sectorId, { fetchImpl, baseUrl = EDGE_API_BASE } = {}) {
+  const transport = resolveRelayTransport(fetchImpl);
+  const packet = await readEdgePacket(
+    transport,
+    `${baseUrl}/api/leaderboard?sector_id=${encodeURIComponent(sectorId)}`
+  );
+  if (!packet) return { sector_id: sectorId, leaderboard: [], offline: true };
+  return {
+    sector_id: packet.sector_id ?? sectorId,
+    leaderboard: Array.isArray(packet.leaderboard) ? packet.leaderboard : [],
+  };
+}

@@ -6,6 +6,10 @@ import {
   fetchLiveWeather,
   fetchParcelElevation,
   reverseGeocodeSector,
+  EDGE_API_BASE,
+  fetchRemoteSector,
+  postParcelClaim,
+  fetchSectorLeaderboard,
 } from '../src/api-client.js';
 
 const SECTOR_SURVEY_TTL_MS = 86400000;
@@ -536,4 +540,125 @@ test('the client persists an internal survey ledger when the browser vault is ab
   assert.equal(first, 41.5);
   assert.equal(second, 41.5);
   assert.equal(log.length, 1, 'the default ledger must persist across calls');
+});
+
+// --- edge commons relay (workers edge + d1 stewardship ledger) ---------------------
+
+const EDGE_RELAY_FRAGMENT = 'bohogic-edge.ppsel03.workers.dev';
+const CLAIMED_SECTOR = '30.355_-97.975';
+
+test('the client charters the edge commons relay at its deployed workers.dev post', () => {
+  assert.equal(EDGE_API_BASE, 'https://bohogic-edge.ppsel03.workers.dev');
+});
+
+test('fetchRemoteSector reads the filed stewardship ledger for a sector off the edge relay', async () => {
+  const filedLedger = {
+    sector_id: CLAIMED_SECTOR,
+    parcels: [
+      { parcel_id: '30.355_-97.975', owner: 'steward-77', lat: 30.355, lon: -97.975 },
+    ],
+  };
+  const { fetchImpl, log } = makeRelayLog([
+    { fragment: EDGE_RELAY_FRAGMENT, reply: relayAnswer(filedLedger) },
+  ]);
+  const survey = await fetchRemoteSector(CLAIMED_SECTOR, { fetchImpl });
+  assert.equal(
+    log[0].url,
+    `${EDGE_API_BASE}/api/sector?sector_id=${encodeURIComponent(CLAIMED_SECTOR)}`
+  );
+  assert.deepEqual(survey, filedLedger);
+});
+
+test('fetchRemoteSector url-encodes unruly sector designators and honors a custom post', async () => {
+  const { fetchImpl, log } = makeRelayLog([
+    { fragment: 'custom-post.example', reply: relayAnswer({ sector_id: 'dock 9/omega', parcels: [] }) },
+  ]);
+  await fetchRemoteSector('dock 9/omega', { fetchImpl, baseUrl: 'https://custom-post.example' });
+  assert.equal(log[0].url, 'https://custom-post.example/api/sector?sector_id=dock%209%2Fomega');
+});
+
+test('fetchRemoteSector degrades to an offline empty census when the edge relay answers poorly', async () => {
+  const { fetchImpl } = makeRelayLog([
+    { fragment: EDGE_RELAY_FRAGMENT, reply: relayAnswer({ error: 'ledger offline' }, 503) },
+  ]);
+  const survey = await fetchRemoteSector(CLAIMED_SECTOR, { fetchImpl });
+  assert.deepEqual(survey, { sector_id: CLAIMED_SECTOR, parcels: [], offline: true });
+});
+
+test('fetchRemoteSector degrades to an offline empty census when the wire itself is dark', async () => {
+  const { fetchImpl } = makeRelayLog([]);
+  const survey = await fetchRemoteSector(CLAIMED_SECTOR, { fetchImpl });
+  assert.deepEqual(survey, { sector_id: CLAIMED_SECTOR, parcels: [], offline: true });
+});
+
+test('postParcelClaim files the claim deed on the edge ledger with a json packet', async () => {
+  const deed = {
+    sector_id: CLAIMED_SECTOR,
+    parcel_id: CLAIMED_SECTOR,
+    player_id: 'steward-42',
+    lat: 30.355,
+    lon: -97.975,
+    policy_snapshot: { priceCapStrictness: 0.4 },
+  };
+  const { fetchImpl, log } = makeRelayLog([
+    {
+      fragment: EDGE_RELAY_FRAGMENT,
+      reply: relayAnswer({ ok: true, parcel_id: CLAIMED_SECTOR, sector_id: CLAIMED_SECTOR }),
+    },
+  ]);
+  const receipt = await postParcelClaim(deed, { fetchImpl });
+  assert.equal(log[0].url, `${EDGE_API_BASE}/api/claim`);
+  assert.equal(log[0].init.method, 'POST');
+  assert.equal(log[0].init.headers['Content-Type'], 'application/json');
+  assert.deepEqual(JSON.parse(log[0].init.body), deed);
+  assert.equal(receipt.ok, true);
+  assert.equal(receipt.parcel_id, CLAIMED_SECTOR);
+});
+
+test('postParcelClaim reports an edge rebuke with its status without throwing', async () => {
+  const { fetchImpl } = makeRelayLog([
+    {
+      fragment: EDGE_RELAY_FRAGMENT,
+      reply: relayAnswer({ error: 'impossible steward velocity' }, 422),
+    },
+  ]);
+  const receipt = await postParcelClaim(
+    { sector_id: CLAIMED_SECTOR, parcel_id: CLAIMED_SECTOR, player_id: 'steward-42', lat: 30.36, lon: -97.975, policy_snapshot: {} },
+    { fetchImpl }
+  );
+  assert.equal(receipt.ok, false);
+  assert.equal(receipt.status, 422);
+  assert.ok(typeof receipt.error === 'string' && receipt.error.length > 0);
+});
+
+test('postParcelClaim reports a dark wire without throwing', async () => {
+  const { fetchImpl } = makeRelayLog([]);
+  const receipt = await postParcelClaim({ sector_id: CLAIMED_SECTOR, parcel_id: CLAIMED_SECTOR }, { fetchImpl });
+  assert.equal(receipt.ok, false);
+  assert.ok(Number.isFinite(receipt.status));
+  assert.ok(typeof receipt.error === 'string' && receipt.error.length > 0);
+});
+
+test('fetchSectorLeaderboard ranks a shared sector off the edge relay', async () => {
+  const board = [
+    { player_id: 'steward-77', energy_surplus: 144 },
+    { player_id: 'steward-42', energy_surplus: 96 },
+  ];
+  const { fetchImpl, log } = makeRelayLog([
+    { fragment: EDGE_RELAY_FRAGMENT, reply: relayAnswer({ sector_id: CLAIMED_SECTOR, leaderboard: board }) },
+  ]);
+  const ranking = await fetchSectorLeaderboard(CLAIMED_SECTOR, { fetchImpl });
+  assert.equal(
+    log[0].url,
+    `${EDGE_API_BASE}/api/leaderboard?sector_id=${encodeURIComponent(CLAIMED_SECTOR)}`
+  );
+  assert.deepEqual(ranking, { sector_id: CLAIMED_SECTOR, leaderboard: board });
+});
+
+test('fetchSectorLeaderboard degrades to an offline empty board when the edge relay balks', async () => {
+  const { fetchImpl } = makeRelayLog([
+    { fragment: EDGE_RELAY_FRAGMENT, reply: relayAnswer({ error: 'ledger offline' }, 404) },
+  ]);
+  const ranking = await fetchSectorLeaderboard(CLAIMED_SECTOR, { fetchImpl });
+  assert.deepEqual(ranking, { sector_id: CLAIMED_SECTOR, leaderboard: [], offline: true });
 });

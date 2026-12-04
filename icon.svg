@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="BoHoGiC solar-leaf emblem">
+  <title>BoHoGiC — solar-leaf hexagon of the homestead grid</title>
+  <!-- hexagonal commons fence line -->
+  <path d="M256 24 L456 140 V372 L256 488 L56 372 V140 Z" fill="#10241c"/>
+  <path d="M256 56 L428 156 V356 L256 456 L84 356 V156 Z" fill="#1d3329" stroke="#33c98b" stroke-width="12" stroke-linejoin="round"/>
+  <!-- amber solar disc with canopy rays -->
+  <g>
+    <circle cx="256" cy="196" r="58" fill="#f2b134"/>
+    <g stroke="#f2b134" stroke-width="12" stroke-linecap="round">
+      <line x1="256" y1="92" x2="256" y2="118"/>
+      <line x1="330" y1="122" x2="312" y2="140"/>
+      <line x1="182" y1="122" x2="200" y2="140"/>
+      <line x1="360" y1="196" x2="334" y2="196"/>
+      <line x1="152" y1="196" x2="178" y2="196"/>
+    </g>
+  </g>
+  <!-- emerald solar leaf rising through the grid -->
+  <path d="M256 412 C 192 342, 200 256, 256 214 C 312 256, 320 342, 256 412 Z" fill="#33c98b"/>
+  <path d="M256 226 V400" stroke="#10241c" stroke-width="10" stroke-linecap="round"/>
+  <path d="M256 300 l36 -28 M256 348 l-36 -28" stroke="#10241c" stroke-width="8" stroke-linecap="round"/>
+</svg>

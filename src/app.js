@@ -17,6 +17,11 @@ import {
   reverseGeocodeSector,
 } from './api-client.js';
 import { createAudioSynth } from './audio-synth.js';
+import {
+  createMapAvatarLayer,
+  mountIncubatorScene,
+  startARScanner,
+} from './spatial-3d.js';
 
 // --- commons constants -------------------------------------------------------------
 
@@ -26,6 +31,8 @@ const STAKE_COST = 150;
 const HARVEST_RADIUS_M = 40;
 const SCANNER_RADIUS_M = 120;
 const WALK_NUDGE_DEG = 0.00025;
+const HARVEST_NODE_CAPITAL_BONUS = 25;
+const HARVEST_NODE_ENERGY_BONUS = 15;
 const TICK_MS = 1000;
 const WEATHER_RECHECK_MS = 10 * 60 * 1000;
 
@@ -104,14 +111,20 @@ function parseSectorKey(key) {
 let state = loadLedger();
 let weather = { shortwave_radiation: 800, wind_speed_10m: 8 };
 let surveyPosition = { lng: HOME_BASE[0], lat: HOME_BASE[1] };
+let surveyHeadingDeg = 0; // the compass line the steward last walked
 let resourceNodes = [];
 let activeBlueprint = null;
 let stakeArmed = false;
 let tickCount = 0;
 let lastSectorKey = null;
+let incubatorHandle = null;
+let scannerHandle = null;
 
 const synth = createAudioSynth();
 globalThis.addEventListener('pointerdown', () => synth.unlock(), { once: true });
+
+// post the canopy courier so the commons console stays serviceable off-grid
+globalThis.navigator?.serviceWorker?.register?.('./sw.js');
 
 const map = new maplibregl.Map({
   container: 'map',
@@ -199,6 +212,13 @@ map.on('load', () => {
     },
   });
 
+  map.addLayer(
+    createMapAvatarLayer(
+      () => [surveyPosition.lng, surveyPosition.lat],
+      () => surveyHeadingDeg
+    )
+  );
+
   renderAll();
   settleSatelliteFix();
   runSectorSurvey();
@@ -251,11 +271,22 @@ function settleSatelliteFix() {
 }
 
 function nudgeSteward(direction) {
-  if (direction === 'n') surveyPosition.lat += WALK_NUDGE_DEG;
-  else if (direction === 's') surveyPosition.lat -= WALK_NUDGE_DEG;
-  else if (direction === 'e') surveyPosition.lng += WALK_NUDGE_DEG;
-  else if (direction === 'w') surveyPosition.lng -= WALK_NUDGE_DEG;
-  else surveyPosition = { lng: HOME_BASE[0], lat: HOME_BASE[1] };
+  if (direction === 'n') {
+    surveyPosition.lat += WALK_NUDGE_DEG;
+    surveyHeadingDeg = 0;
+  } else if (direction === 's') {
+    surveyPosition.lat -= WALK_NUDGE_DEG;
+    surveyHeadingDeg = 180;
+  } else if (direction === 'e') {
+    surveyPosition.lng += WALK_NUDGE_DEG;
+    surveyHeadingDeg = 90;
+  } else if (direction === 'w') {
+    surveyPosition.lng -= WALK_NUDGE_DEG;
+    surveyHeadingDeg = 270;
+  } else {
+    surveyPosition = { lng: HOME_BASE[0], lat: HOME_BASE[1] };
+    surveyHeadingDeg = 0;
+  }
   avatarMarker.setLngLat(surveyPosition);
   map.easeTo({ center: [surveyPosition.lng, surveyPosition.lat], duration: 300 });
   onStewardMoved();
@@ -265,6 +296,7 @@ function onStewardMoved() {
   const sectorKey = getSectorKey(surveyPosition.lat, surveyPosition.lng);
   if (sectorKey !== lastSectorKey) runSectorSurvey();
   renderRings();
+  map.triggerRepaint();
 }
 
 document.getElementById('btn-dev-walk').addEventListener('click', () => {
@@ -461,6 +493,7 @@ function simulationTick() {
   releaseCitizenChatter();
   renderAll();
   saveLedger(state);
+  incubatorHandle?.update?.();
 }
 
 function soundingTheSignals(previous, next) {
@@ -539,7 +572,7 @@ function renderIncubatorLadder() {
 
 const modeButtons = document.querySelectorAll('.mode-btn[data-mode]');
 for (const button of modeButtons) {
-  button.addEventListener('click', () => {
+  button.addEventListener('click', async () => {
     const mode = button.dataset.mode;
     document.body.dataset.mode = mode;
     for (const other of modeButtons) other.classList.toggle('is-active', other === button);
@@ -548,58 +581,43 @@ for (const button of modeButtons) {
     arOverlay.hidden = mode !== 'ar';
     if (mode === 'map') map.easeTo({ pitch: 60, zoom: 16.5, duration: 700 });
     if (mode === 'district') map.easeTo({ pitch: 0, zoom: 15, duration: 700 });
-    if (mode === 'ar') openScannerLens();
-    else closeScannerLens();
+
+    if (mode !== 'incubator') {
+      incubatorHandle?.dispose?.();
+      incubatorHandle = null;
+    } else if (!incubatorHandle) {
+      incubatorHandle = await mountIncubatorScene(
+        document.getElementById('incubator-container'),
+        () => state
+      );
+    }
+
+    if (mode !== 'ar') {
+      scannerHandle?.stop?.();
+      scannerHandle = null;
+    } else if (!scannerHandle) {
+      document.getElementById('ar-hint').textContent =
+        'tap the lens to bank a crystallized harvest node into the commons vault';
+      scannerHandle = await startARScanner(
+        document.getElementById('ar-video'),
+        document.getElementById('ar-canvas'),
+        bankHarvestNode
+      );
+    }
+
     renderIncubatorLadder();
   });
 }
 
-async function openScannerLens() {
-  const video = document.getElementById('ar-video');
-  const hint = document.getElementById('ar-hint');
-  try {
-    const stream = await globalThis.navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
-    video.srcObject = stream;
-    hint.textContent = 'sweep the lens across your roofline to ghost nearby harvest stock';
-    paintScannerGhosts();
-  } catch {
-    hint.textContent = 'camera dark — ghost overlay dims until the lens wakes';
-  }
-}
+// --- AR scanner ---------------------------------------------------------------------------------------------
 
-function closeScannerLens() {
-  const video = document.getElementById('ar-video');
-  const stream = video.srcObject;
-  if (stream) {
-    for (const track of stream.getTracks()) track.stop();
-    video.srcObject = null;
-  }
-}
-
-function paintScannerGhosts() {
-  const canvas = document.getElementById('ar-canvas');
-  const context = canvas.getContext('2d');
-  if (!context) return;
-  canvas.width = canvas.clientWidth;
-  canvas.height = canvas.clientHeight;
-  const cx = canvas.width / 2;
-  const cy = canvas.height / 2;
-  context.clearRect(0, 0, canvas.width, canvas.height);
-  context.strokeStyle = 'rgba(51, 201, 139, 0.85)';
-  context.setLineDash([6, 8]);
-  context.beginPath();
-  context.arc(cx, cy, Math.min(canvas.width, canvas.height) * 0.34, 0, Math.PI * 2);
-  context.stroke();
-  context.setLineDash([]);
-  context.fillStyle = 'rgba(242, 177, 52, 0.9)';
-  context.font = '13px sans-serif';
-  for (const node of resourceNodes.slice(0, 8)) {
-    const dLat = (node.lat - surveyPosition.lat) * 111320;
-    const dLng = (node.lon - surveyPosition.lng) * 111320 * Math.cos((surveyPosition.lat * Math.PI) / 180);
-    const distance = Math.hypot(dLat, dLng);
-    if (distance > SCANNER_RADIUS_M) continue;
-    const ghostX = cx + dLng * 1.4;
-    const ghostY = cy - dLat * 1.4;
-    context.fillText(`${node.type} · ${currency(node.amount)}`, ghostX, ghostY);
-  }
+function bankHarvestNode() {
+  state.capital += HARVEST_NODE_CAPITAL_BONUS;
+  state.energyStored = Math.min(
+    state.energyCapacity,
+    state.energyStored + HARVEST_NODE_ENERGY_BONUS
+  );
+  synth.playHarvest();
+  saveLedger(state);
+  renderAll();
 }

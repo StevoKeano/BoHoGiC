@@ -1,0 +1,17 @@
+{
+  "name": "BoHoGiC",
+  "short_name": "BoHoGiC",
+  "description": "Tend a solarpunk micro-grid: stake parcels, raise harvest nodes, and keep the commons humming.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#10241c",
+  "theme_color": "#15251d",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

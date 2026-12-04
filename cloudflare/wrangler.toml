@@ -1,0 +1,9 @@
+# BoHoGiC edge relay — the stateless commons post between stewards.
+name = "bohogic-edge"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "bohogic-commons-ledger"
+database_id = "replace-on-charter"

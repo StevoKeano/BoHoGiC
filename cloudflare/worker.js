@@ -17,8 +17,92 @@ const JSON_HEADERS = {
   'Access-Control-Allow-Origin': '*',
 };
 
+const OVERPASS_SURVEY_FEEDS = [
+  'https://overpass-api.de/api/interpreter',
+  'https://overpass.kumi.systems/api/interpreter',
+];
+const POI_CENSUS_CACHE_TTL_S = 86400;
+
 function relayPayload(payload, status = 200) {
   return new Response(JSON.stringify(payload), { status, headers: JSON_HEADERS });
+}
+
+function poiCensusResponse(elements) {
+  return new Response(JSON.stringify({ elements }), {
+    status: 200,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Access-Control-Allow-Origin': '*',
+      'Cache-Control': `public, max-age=${POI_CENSUS_CACHE_TTL_S}`,
+    },
+  });
+}
+
+function parseBerthCoord(url, name) {
+  const raw = url.searchParams.get(name);
+  if (raw === null || raw === '') return null;
+  const berth = Number(raw);
+  return Number.isFinite(berth) ? berth : null;
+}
+
+function draftPoiCensus(lat, lon) {
+  const surveyWindow = `around:600,${lat},${lon}`;
+  return [
+    '[out:json][timeout:25];',
+    '(',
+    `  nwr["leisure"="park"](${surveyWindow});`,
+    `  nwr["power"="substation"](${surveyWindow});`,
+    `  nwr["amenity"="cafe"](${surveyWindow});`,
+    `  nwr["shop"="hardware"](${surveyWindow});`,
+    ');',
+    'out center;',
+  ].join('\n');
+}
+
+async function askOverpassCensus(feed, census) {
+  try {
+    const response = await fetch(feed, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+      },
+      body: `data=${encodeURIComponent(census)}`,
+    });
+    if (!response || !response.ok) return null;
+    const packet = await response.json().catch(() => null);
+    if (!packet || !Array.isArray(packet.elements)) return null;
+    return packet;
+  } catch {
+    return null;
+  }
+}
+
+async function flyPoiDrone(url) {
+  const lat = parseBerthCoord(url, 'lat');
+  const lon = parseBerthCoord(url, 'lon');
+  if (lat === null || lon === null) {
+    return relayPayload({ error: 'a real berth of lat and lon is required to fly the POI drone' }, 400);
+  }
+
+  const censusKey = new Request(`https://poi.bohogic.example/census/${lat}/${lon}`);
+  const edgeCache = globalThis.caches?.default;
+  if (edgeCache) {
+    const remembered = await edgeCache.match(censusKey).catch(() => null);
+    if (remembered) return remembered;
+  }
+
+  const census = draftPoiCensus(lat, lon);
+  let surveyPacket = null;
+  for (const feed of OVERPASS_SURVEY_FEEDS) {
+    surveyPacket = await askOverpassCensus(feed, census);
+    if (surveyPacket !== null) break;
+  }
+
+  const answer = poiCensusResponse(surveyPacket ? surveyPacket.elements : []);
+  if (surveyPacket !== null && edgeCache) {
+    await edgeCache.put(censusKey, answer.clone()).catch(() => {});
+  }
+  return answer;
 }
 
 function haversineMeters(aLat, aLon, bLat, bLon) {
@@ -130,6 +214,7 @@ export default {
     }
     const url = new URL(request.url);
     if (url.pathname === '/api/sector') return surveySector(url, env);
+    if (url.pathname === '/api/poi' && request.method === 'GET') return flyPoiDrone(url);
     if (url.pathname === '/api/claim' && request.method === 'POST') return stampClaim(request, env);
     if (url.pathname === '/api/leaderboard') return sectorLeaderboard(url, env);
     return relayPayload({ error: 'off the survey grid — no relay post at this pathname' }, 404);

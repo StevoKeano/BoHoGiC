@@ -383,6 +383,238 @@ test('GET /api/leaderboard ranks the sector by energy surplus, parameterized and
 });
 
 // ---------------------------------------------------------------------------
+// POI drone — GET /api/poi (Overpass proxy with mirror failover + edge cache)
+// ---------------------------------------------------------------------------
+
+const SAMPLE_POI_ELEMENTS = [
+  { type: 'node', id: 101, lat: 30.3561, lon: -97.9711, tags: { leisure: 'park' } },
+  { type: 'way', id: 202, center: { lat: 30.3556, lon: -97.9716 }, tags: { power: 'substation' } },
+  { type: 'node', id: 303, lat: 30.3551, lon: -97.9701, tags: { amenity: 'cafe' } },
+  { type: 'node', id: 404, lat: 30.3566, lon: -97.9726, tags: { shop: 'hardware' } },
+];
+
+const POI_URL = 'https://relay.bohogic.example/api/poi?lat=30.355&lon=-97.975';
+
+function overpassCensusReply(elements, status = 200) {
+  return () => ({
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => ({ elements }),
+  });
+}
+
+function overpassBalkReply(status) {
+  return () => ({ ok: false, status, json: async () => ({}) });
+}
+
+function overpassDarkReply() {
+  return () => {
+    throw new Error('the survey relay refused the drone');
+  };
+}
+
+// stubs the edge's upstream wire (and optionally its cache) so the worker's
+// Overpass survey can be reheared without leaving the survey bench
+function makeUpstreamBench(rules, { cache = null } = {}) {
+  const calls = [];
+  const fetchMock = async (reqUrl, init) => {
+    calls.push({ url: String(reqUrl), init });
+    for (const rule of rules) {
+      if (String(reqUrl).includes(rule.fragment)) return rule.reply(reqUrl, init);
+    }
+    throw new Error(`unmatched upstream probe: ${reqUrl}`);
+  };
+  const previousFetch = globalThis.fetch;
+  const hadCaches = 'caches' in globalThis;
+  const previousCaches = globalThis.caches;
+  globalThis.fetch = fetchMock;
+  if (cache) globalThis.caches = { default: cache };
+  return {
+    calls,
+    probe: (url) => worker.fetch(new Request(url), makeCommonsLedger()),
+    restore() {
+      globalThis.fetch = previousFetch;
+      if (hadCaches) globalThis.caches = previousCaches;
+      else delete globalThis.caches;
+    },
+  };
+}
+
+function makeEdgeCache() {
+  const store = new Map();
+  const puts = [];
+  const cache = {
+    async match(request) {
+      return store.get(String(request.url)) ?? null;
+    },
+    async put(request, response) {
+      puts.push({ key: String(request.url), response });
+      store.set(String(request.url), response);
+    },
+  };
+  return { cache, puts, store };
+}
+
+test('GET /api/poi demands a real berth of lat and lon before the drone lifts off', async () => {
+  const bench = makeUpstreamBench([
+    { fragment: 'overpass-api.de', reply: overpassCensusReply(SAMPLE_POI_ELEMENTS) },
+  ]);
+  try {
+    for (const url of [
+      'https://relay.bohogic.example/api/poi',
+      'https://relay.bohogic.example/api/poi?lat=30.355',
+      'https://relay.bohogic.example/api/poi?lon=-97.975',
+      'https://relay.bohogic.example/api/poi?lat=dusk&lon=-97.975',
+    ]) {
+      const response = await bench.probe(url);
+      assert.equal(response.status, 400, `${url} must be turned away with a 400`);
+      assert.equal(response.headers.get('Access-Control-Allow-Origin'), '*');
+    }
+    assert.equal(bench.calls.length, 0, 'an invalid berth must never fly the Overpass drone');
+  } finally {
+    bench.restore();
+  }
+});
+
+test('GET /api/poi flies a four-tag census as a form-encoded Overpass post', async () => {
+  const bench = makeUpstreamBench([
+    { fragment: 'overpass-api.de', reply: overpassCensusReply(SAMPLE_POI_ELEMENTS) },
+  ]);
+  try {
+    const response = await bench.probe(POI_URL);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('Access-Control-Allow-Origin'), '*');
+    const body = await response.json();
+    assert.deepEqual(body, { elements: SAMPLE_POI_ELEMENTS });
+
+    assert.equal(bench.calls.length, 1, 'the drone should survey once off the primary mirror');
+    const probe = bench.calls[0];
+    assert.ok(probe.url.startsWith('https://overpass-api.de/api/interpreter'));
+    assert.equal(probe.init.method, 'POST', 'Overpass surveys ride a form-encoded post');
+    assert.match(
+      probe.init.headers['Content-Type'],
+      /^application\/x-www-form-urlencoded/,
+      'the census must ride a standard form-encoded post'
+    );
+    assert.ok(
+      String(probe.init.body).startsWith('data='),
+      'the survey query must ride the data= form field'
+    );
+    const census = decodeURIComponent(String(probe.init.body).replace(/^data=/, ''));
+    assert.match(census, /"leisure"="park"/);
+    assert.match(census, /"power"="substation"/);
+    assert.match(census, /"amenity"="cafe"/);
+    assert.match(census, /"shop"="hardware"/);
+    assert.match(census, /around:600,30\.355,-97\.975/);
+    assert.match(census, /out center/);
+  } finally {
+    bench.restore();
+  }
+});
+
+test('GET /api/poi fails over to the kumi mirror when the primary mirror balks', async () => {
+  const bench = makeUpstreamBench([
+    { fragment: 'overpass-api.de', reply: overpassBalkReply(429) },
+    { fragment: 'overpass.kumi.systems', reply: overpassCensusReply(SAMPLE_POI_ELEMENTS) },
+  ]);
+  try {
+    const response = await bench.probe(POI_URL);
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.deepEqual(body.elements, SAMPLE_POI_ELEMENTS);
+    assert.equal(bench.calls.length, 2, 'both mirrors should be probed on failover');
+    assert.ok(bench.calls[0].url.startsWith('https://overpass-api.de/api/interpreter'));
+    assert.ok(bench.calls[1].url.startsWith('https://overpass.kumi.systems/api/interpreter'));
+  } finally {
+    bench.restore();
+  }
+});
+
+test('GET /api/poi fails over when the primary mirror outright rejects the drone', async () => {
+  const bench = makeUpstreamBench([
+    { fragment: 'overpass-api.de', reply: overpassDarkReply() },
+    { fragment: 'overpass.kumi.systems', reply: overpassCensusReply(SAMPLE_POI_ELEMENTS) },
+  ]);
+  try {
+    const response = await bench.probe(POI_URL);
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.deepEqual(body.elements, SAMPLE_POI_ELEMENTS);
+    assert.equal(bench.calls.length, 2);
+    assert.ok(bench.calls[1].url.startsWith('https://overpass.kumi.systems/api/interpreter'));
+  } finally {
+    bench.restore();
+  }
+});
+
+test('GET /api/poi returns an empty census with a 200 when both mirrors run dark', async () => {
+  const bench = makeUpstreamBench([
+    { fragment: 'overpass-api.de', reply: overpassBalkReply(500) },
+    { fragment: 'overpass.kumi.systems', reply: overpassDarkReply() },
+  ]);
+  try {
+    const response = await bench.probe(POI_URL);
+    assert.equal(response.status, 200, 'the relay never strands the console with an error status');
+    assert.equal(response.headers.get('Access-Control-Allow-Origin'), '*');
+    const body = await response.json();
+    assert.deepEqual(body, { elements: [] });
+    assert.equal(bench.calls.length, 2, 'both mirrors should be tried before giving up');
+  } finally {
+    bench.restore();
+  }
+});
+
+test('GET /api/poi caches a live census for 24h and answers later flyovers from the edge cache', async () => {
+  const edgeCache = makeEdgeCache();
+  const bench = makeUpstreamBench(
+    [{ fragment: 'overpass-api.de', reply: overpassCensusReply(SAMPLE_POI_ELEMENTS) }],
+    { cache: edgeCache.cache }
+  );
+  try {
+    const first = await bench.probe(POI_URL);
+    assert.equal(first.status, 200);
+    assert.deepEqual((await first.json()).elements, SAMPLE_POI_ELEMENTS);
+
+    assert.equal(edgeCache.puts.length, 1, 'a live census should be cached at the edge');
+    assert.equal(
+      edgeCache.puts[0].response.headers.get('Cache-Control'),
+      'public, max-age=86400',
+      'a cached census should carry a 24-hour max-age'
+    );
+    assert.equal(
+      edgeCache.puts[0].response.headers.get('Access-Control-Allow-Origin'),
+      '*',
+      'the cached census must stay CORS-open'
+    );
+
+    const second = await bench.probe(POI_URL);
+    assert.deepEqual((await second.json()).elements, SAMPLE_POI_ELEMENTS);
+    assert.equal(bench.calls.length, 1, 'a cached census must not re-probe the Overpass wire');
+  } finally {
+    bench.restore();
+  }
+});
+
+test('GET /api/poi does not cache an empty census when the mirrors are unreachable', async () => {
+  const edgeCache = makeEdgeCache();
+  const bench = makeUpstreamBench(
+    [
+      { fragment: 'overpass-api.de', reply: overpassDarkReply() },
+      { fragment: 'overpass.kumi.systems', reply: overpassDarkReply() },
+    ],
+    { cache: edgeCache.cache }
+  );
+  try {
+    const response = await bench.probe(POI_URL);
+    assert.equal(response.status, 200);
+    assert.deepEqual((await response.json()).elements, []);
+    assert.equal(edgeCache.puts.length, 0, 'a dark-mirror empty census must never poison the edge cache');
+  } finally {
+    bench.restore();
+  }
+});
+
+// ---------------------------------------------------------------------------
 // console wiring — index.html + app.js
 // ---------------------------------------------------------------------------
 

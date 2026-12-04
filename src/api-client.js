@@ -11,8 +11,6 @@ const SECTOR_SURVEY_TTL_MS = 86400000;
 const CONDITIONS_CACHE_TTL_MS = 900000;
 const GAZETTEER_MIN_SPACING_MS = 1200;
 
-const OVERPASS_PRIMARY_FEED = 'https://overpass-api.de/api/interpreter';
-const OVERPASS_MIRROR_FEED = 'https://overpass.kumi.systems/api/interpreter';
 const CONDITIONS_FEED_ENDPOINT = 'https://api.open-meteo.com/v1/forecast';
 const ELEVATION_GAUGE_ENDPOINT = 'https://api.open-meteo.com/v1/elevation';
 const PHOTON_GAZETTEER_ENDPOINT = 'https://photon.komoot.io/reverse';
@@ -111,14 +109,6 @@ function weatherCellKey(lat, lon) {
 
 // --- sector survey ------------------------------------------------------------------
 
-function draftSectorSurveyQuery(lat, lon) {
-  const surveyWindow = `around:600,${lat},${lon}`;
-  const surveyClauses = RESOURCE_SURVEY_ROSTER.map(
-    (roster) => `  nwr["${roster.tagKey}"="${roster.tagValue}"](${surveyWindow});`
-  ).join('\n');
-  return `[out:json][timeout:25];\n(\n${surveyClauses}\n);\nout center;`;
-}
-
 function deriveNodeStock(osmId) {
   return 100 + (Math.abs(Number(osmId) || 0) % 900);
 }
@@ -163,7 +153,7 @@ function projectLocalSurveyAnchors(lat, lon) {
   }));
 }
 
-export async function fetchSectorPOIs(lat, lon, { fetchImpl, storage, nowMs } = {}) {
+export async function fetchSectorPOIs(lat, lon, { fetchImpl, storage, nowMs, baseUrl = EDGE_API_BASE } = {}) {
   const transport = resolveRelayTransport(fetchImpl);
   const ledger = resolveFieldLedger(storage);
   const surveyClock = resolveSurveyClock(nowMs);
@@ -174,24 +164,14 @@ export async function fetchSectorPOIs(lat, lon, { fetchImpl, storage, nowMs } = 
     return cachedSurvey.resourceNodes;
   }
 
-  const surveyInit = {
-    method: 'POST',
-    body: 'data=' + encodeURIComponent(draftSectorSurveyQuery(lat, lon)),
-    // form-encoded post with an open accept line — the bare content type drew
-    // 406 refusals from the survey relays
-    headers: {
-      'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-      Accept: '*/*',
-    },
-  };
-  let surveyPayload = await relayPayload(OVERPASS_PRIMARY_FEED, transport, surveyInit);
-  if (!surveyPayload) {
-    surveyPayload = await relayPayload(OVERPASS_MIRROR_FEED, transport, surveyInit);
-  }
-  if (!surveyPayload) return projectLocalSurveyAnchors(lat, lon);
-
-  const features = Array.isArray(surveyPayload.elements) ? surveyPayload.elements : [];
+  // The browser sends the POI drone through the edge relay — the open Overpass
+  // wire draws CORS refusals from the console.
+  const poiEndpoint = `${baseUrl}/api/poi?lat=${lat}&lon=${lon}`;
+  const census = await relayPayload(poiEndpoint, transport);
+  const features = census && Array.isArray(census.elements) ? census.elements : [];
   const resourceNodes = features.map(classifySurveyFeature).filter((node) => node !== null);
+  if (resourceNodes.length === 0) return projectLocalSurveyAnchors(lat, lon);
+
   writeLedgerEntry(ledger, surveyCacheKey, { surveyedAtMs: surveyClock(), resourceNodes });
   return resourceNodes;
 }

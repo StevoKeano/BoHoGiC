@@ -124,3 +124,21 @@ test('the console controller guards the chart CDN global so the commons boots HU
     'app.js should read the chart CDN global through a guarded reference'
   );
 });
+
+test('the extrusion blueprint never smuggles a phantom filter and POI sprite wells stay quiet', async () => {
+  const { body } = await probeFeed('/src/app.js');
+  assert.ok(body.includes('building-extruded'), 'the district grid should raise a building-extruded ledger');
+  assert.match(
+    body,
+    /Array\.isArray\(baseBuildingLayer\?\.filter\)/,
+    'building-extruded should only carry a filter when the base ledger really has one'
+  );
+  assert.ok(
+    !/filter:\s*(baseBuildingLayer\?\.filter|layer\.filter)(\s*[,}])/.test(body),
+    'a filter key must never be attached unconditionally'
+  );
+  assert.ok(
+    body.includes("map.on('styleimagemissing'"),
+    'missing POI sprites should be patched with a transparent pixel'
+  );
+});

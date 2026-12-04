@@ -142,6 +142,15 @@ if (maplibregl) {
     pitch: 60,
     attributionControl: true,
   });
+
+  // patch any missing POI sprite wells with a transparent pixel so the chart
+  // console stays quiet instead of spamming glyph warnings
+  map.on('styleimagemissing', (e) => {
+    if (e?.id && !map.hasImage(e.id)) {
+      map.addImage(e.id, { width: 1, height: 1, data: new Uint8Array(4) });
+    }
+  });
+
   map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'top-right');
 
   avatarMarker = new maplibregl.Marker({ element: document.createElement('div') })
@@ -247,28 +256,31 @@ function wakeTheCommons() {
 if (!map) wakeTheCommons(); // chart CDN dark — the steward console runs HUD-only
 
 function raiseDistrictBuildings() {
-  // lift Liberty's vector buildings on render_height so the evening canopy casts grid shadows
-  const chartLayers = map.getStyle().layers ?? [];
-  for (const layer of chartLayers) {
-    if (layer.type === 'fill' && layer.id.includes('building') && layer['source-layer']) {
-      map.addLayer(
-        {
-          id: `${layer.id}-extruded`,
-          type: 'fill-extrusion',
-          source: layer.source,
-          'source-layer': layer['source-layer'],
-          minzoom: layer.minzoom,
-          filter: layer.filter,
-          paint: {
-            'fill-extrusion-color': '#22402f',
-            'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 6],
-            'fill-extrusion-opacity': 0.8,
-          },
-        },
-        layer.id
-      );
-      map.setLayoutProperty(layer.id, 'visibility', 'none');
-    }
+  // lift the district's building ledger so the evening canopy casts grid shadows;
+  // the filter only rides along when the base ledger really carries one, since a
+  // phantom undefined filter trips the chart's style validation
+  const chartLayers = map.getStyle()?.layers || [];
+  const baseBuildingLayer = chartLayers.find((layer) => layer['source-layer'] === 'building');
+
+  const extrusionBlueprint = {
+    id: 'building-extruded',
+    type: 'fill-extrusion',
+    source: baseBuildingLayer?.source ?? 'openmaptiles',
+    'source-layer': baseBuildingLayer?.['source-layer'] ?? 'building',
+    paint: {
+      'fill-extrusion-color': '#22402f',
+      'fill-extrusion-height': ['coalesce', ['get', 'render_height'], ['get', 'height'], 8],
+      'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], ['get', 'min_height'], 0],
+      'fill-extrusion-opacity': 0.8,
+    },
+  };
+  if (Array.isArray(baseBuildingLayer?.filter)) {
+    extrusionBlueprint.filter = baseBuildingLayer.filter;
+  }
+  map.addLayer(extrusionBlueprint);
+
+  if (baseBuildingLayer) {
+    map.setLayoutProperty(baseBuildingLayer.id, 'visibility', 'none');
   }
 }
 

@@ -126,27 +126,37 @@ globalThis.addEventListener('pointerdown', () => synth.unlock(), { once: true })
 // post the canopy courier so the commons console stays serviceable off-grid
 globalThis.navigator?.serviceWorker?.register?.('./sw.js');
 
-const map = new maplibregl.Map({
-  container: 'map',
-  style: 'https://tiles.openfreemap.org/styles/liberty',
-  center: HOME_BASE,
-  zoom: 16.5,
-  pitch: 60,
-  attributionControl: true,
-});
-map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'top-right');
+// the survey chart CDN can run dark on an off-grid install — the console then
+// drops to HUD-only mode while the commons heartbeat keeps on beating
+const maplibregl = globalThis.maplibregl;
 
-const avatarMarker = new maplibregl.Marker({ element: document.createElement('div') })
-  .setLngLat([surveyPosition.lng, surveyPosition.lat])
-  .addTo(map);
-avatarMarker.getElement().classList.add('avatar-marker');
+let map = null;
+let avatarMarker = null;
+
+if (maplibregl) {
+  map = new maplibregl.Map({
+    container: 'map',
+    style: 'https://tiles.openfreemap.org/styles/liberty',
+    center: HOME_BASE,
+    zoom: 16.5,
+    pitch: 60,
+    attributionControl: true,
+  });
+  map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'top-right');
+
+  avatarMarker = new maplibregl.Marker({ element: document.createElement('div') })
+    .setLngLat([surveyPosition.lng, surveyPosition.lat])
+    .addTo(map);
+  avatarMarker.getElement().classList.add('avatar-marker');
+}
 
 function emptyFeatureCollection() {
   return { type: 'FeatureCollection', features: [] };
 }
 
-map.on('load', () => {
-  raiseDistrictBuildings();
+if (maplibregl) {
+  map.on('load', () => {
+    raiseDistrictBuildings();
 
   map.addSource('commons-rings', { type: 'geojson', data: emptyFeatureCollection() });
   map.addLayer({
@@ -212,20 +222,29 @@ map.on('load', () => {
     },
   });
 
-  map.addLayer(
-    createMapAvatarLayer(
-      () => [surveyPosition.lng, surveyPosition.lat],
-      () => surveyHeadingDeg
-    )
-  );
+    map.addLayer(
+      createMapAvatarLayer(
+        () => [surveyPosition.lng, surveyPosition.lat],
+        () => surveyHeadingDeg
+      )
+    );
 
+    wakeTheCommons();
+  });
+}
+
+// The commons heartbeat boots whether or not the chart CDN answered: HUD
+// readouts, sector survey, weather relay, and the one-second simulation pulse.
+function wakeTheCommons() {
   renderAll();
   settleSatelliteFix();
   runSectorSurvey();
   fetchWeatherFeed();
   setInterval(simulationTick, TICK_MS);
   setInterval(fetchWeatherFeed, WEATHER_RECHECK_MS);
-});
+}
+
+if (!map) wakeTheCommons(); // chart CDN dark — the steward console runs HUD-only
 
 function raiseDistrictBuildings() {
   // lift Liberty's vector buildings on render_height so the evening canopy casts grid shadows
@@ -260,7 +279,7 @@ function settleSatelliteFix() {
   globalThis.navigator.geolocation.watchPosition(
     (fix) => {
       surveyPosition = { lng: fix.coords.longitude, lat: fix.coords.latitude };
-      avatarMarker.setLngLat(surveyPosition);
+      avatarMarker?.setLngLat(surveyPosition);
       onStewardMoved();
     },
     () => {
@@ -287,8 +306,8 @@ function nudgeSteward(direction) {
     surveyPosition = { lng: HOME_BASE[0], lat: HOME_BASE[1] };
     surveyHeadingDeg = 0;
   }
-  avatarMarker.setLngLat(surveyPosition);
-  map.easeTo({ center: [surveyPosition.lng, surveyPosition.lat], duration: 300 });
+  avatarMarker?.setLngLat(surveyPosition);
+  map?.easeTo({ center: [surveyPosition.lng, surveyPosition.lat], duration: 300 });
   onStewardMoved();
 }
 
@@ -296,7 +315,7 @@ function onStewardMoved() {
   const sectorKey = getSectorKey(surveyPosition.lat, surveyPosition.lng);
   if (sectorKey !== lastSectorKey) runSectorSurvey();
   renderRings();
-  map.triggerRepaint();
+  map?.triggerRepaint();
 }
 
 document.getElementById('btn-dev-walk').addEventListener('click', () => {
@@ -310,17 +329,19 @@ for (const padBtn of document.querySelectorAll('#dev-dpad .dpad-btn')) {
   padBtn.addEventListener('click', () => nudgeSteward(padBtn.dataset.nudge));
 }
 
-map.on('click', (event) => {
-  surveyPosition = { lng: event.lngLat.lng, lat: event.lngLat.lat };
-  avatarMarker.setLngLat(surveyPosition);
-  if (stakeArmed) {
-    stakeArmed = false;
-    stakeCurrentParcel();
-  } else if (activeBlueprint) {
-    raiseStructure(activeBlueprint, surveyPosition);
-  }
-  onStewardMoved();
-});
+if (map) {
+  map.on('click', (event) => {
+    surveyPosition = { lng: event.lngLat.lng, lat: event.lngLat.lat };
+    avatarMarker?.setLngLat(surveyPosition);
+    if (stakeArmed) {
+      stakeArmed = false;
+      stakeCurrentParcel();
+    } else if (activeBlueprint) {
+      raiseStructure(activeBlueprint, surveyPosition);
+    }
+    onStewardMoved();
+  });
+}
 
 // --- terrain relays ------------------------------------------------------------------------------
 
@@ -336,7 +357,7 @@ async function runSectorSurvey() {
       geometry: { type: 'Point', coordinates: [node.lon, node.lat] },
     })),
   };
-  const source = map.getSource('resource-nodes');
+  const source = map?.getSource('resource-nodes');
   if (source) source.setData(census);
   const place = await reverseGeocodeSector(surveyPosition.lat, surveyPosition.lng);
   if (place) {
@@ -390,7 +411,7 @@ function raiseStructure(blueprintKey, berth) {
     tier: blueprint.tier,
     efficiency: 1.0,
   });
-  const source = map.getSource('homestead-structures');
+  const source = map?.getSource('homestead-structures');
   if (source) {
     const census = source.getData ? source.getData() : emptyFeatureCollection();
     census.features.push({
@@ -446,7 +467,7 @@ function renderRings() {
       });
     }
   }
-  const source = map.getSource('commons-rings');
+  const source = map?.getSource('commons-rings');
   if (source) source.setData({ type: 'FeatureCollection', features });
 }
 
@@ -579,8 +600,8 @@ for (const button of modeButtons) {
     document.getElementById('incubator-container').hidden = mode !== 'incubator';
     const arOverlay = document.getElementById('ar-overlay');
     arOverlay.hidden = mode !== 'ar';
-    if (mode === 'map') map.easeTo({ pitch: 60, zoom: 16.5, duration: 700 });
-    if (mode === 'district') map.easeTo({ pitch: 0, zoom: 15, duration: 700 });
+    if (mode === 'map') map?.easeTo({ pitch: 60, zoom: 16.5, duration: 700 });
+    if (mode === 'district') map?.easeTo({ pitch: 0, zoom: 15, duration: 700 });
 
     if (mode !== 'incubator') {
       incubatorHandle?.dispose?.();

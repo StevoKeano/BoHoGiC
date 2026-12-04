@@ -99,3 +99,28 @@ test('GET /src/app.js answers 200 wired to the simulation relays', async () => {
   assert.ok(body.includes("from './api-client.js'"), 'missing api-client relay import');
   assert.ok(body.includes("from './audio-synth.js'"), 'missing audio-synth relay import');
 });
+
+test('the console shell hauls the chart CDN on the v5 line with an unpkg fallback', async () => {
+  const { body } = await probeFeed('/index.html');
+  assert.ok(!body.includes('6.20.0'), 'no stale 6.20.0 chart tags should linger');
+  assert.ok(
+    body.includes('https://cdn.jsdelivr.net/npm/maplibre-gl@5/dist/maplibre-gl.css'),
+    'chart styles should ride the jsdelivr @5 line'
+  );
+  assert.ok(
+    body.includes('https://cdn.jsdelivr.net/npm/maplibre-gl@5/dist/maplibre-gl.js'),
+    'chart courier should ride the jsdelivr @5 line'
+  );
+  assert.ok(
+    body.includes("this.src='https://unpkg.com/maplibre-gl@5/dist/maplibre-gl.js'"),
+    'chart courier should fall back to unpkg when jsdelivr goes dark'
+  );
+});
+
+test('the console controller guards the chart CDN global so the commons boots HUD-only when dark', async () => {
+  const { body } = await probeFeed('/src/app.js');
+  assert.ok(
+    body.includes('const maplibregl = globalThis.maplibregl;'),
+    'app.js should read the chart CDN global through a guarded reference'
+  );
+});

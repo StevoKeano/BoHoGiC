@@ -5,5 +5,5 @@ compatibility_date = "2026-12-01"
 
 [[d1_databases]]
 binding = "DB"
-database_name = "bohogic-commons-ledger"
-database_id = "replace-on-charter"
+database_name = "bohogic-db"
+database_id = "52840aaa-4693-4cc3-b973-6b74b697b759"

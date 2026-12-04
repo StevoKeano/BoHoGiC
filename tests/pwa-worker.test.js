@@ -40,6 +40,7 @@ const SHELL_CARGO = [
   './src/api-client.js',
   './src/audio-synth.js',
   './src/spatial-3d.js',
+  './src/spatial.js',
 ];
 
 const LIVE_RELAY_ROUTES = ['/api/', 'overpass', 'open-meteo', 'photon', 'nominatim'];

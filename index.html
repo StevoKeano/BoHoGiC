@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>BoHoGiC — Bohemian Homestead Grid Commons</title>
+  <meta name="description" content="Tend a solarpunk micro-grid: stake parcels, raise harvest nodes, and keep the commons humming.">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/6.20.0/maplibre-gl.css">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body data-mode="map">
+
+  <!-- the living survey canvas -->
+  <div id="map" aria-label="Commons radar map"></div>
+
+  <!-- canopy HUD: the commons vitals -->
+  <header class="hud-panel" id="hud">
+    <h1 class="hud-title">BoHoGiC</h1>
+    <dl class="hud-readouts">
+      <div class="hud-cell">
+        <dt>Net Worth</dt>
+        <dd id="hud-networth">$500</dd>
+      </div>
+      <div class="hud-cell">
+        <dt>Passive Cashflow</dt>
+        <dd id="hud-cashflow">$0.00/tick</dd>
+      </div>
+      <div class="hud-cell">
+        <dt>Stored Energy</dt>
+        <dd id="hud-energy">50 / 200 kWh</dd>
+      </div>
+      <div class="hud-cell">
+        <dt>Grid Status</dt>
+        <dd id="hud-grid-status" data-state="OPERATIONAL">OPERATIONAL</dd>
+      </div>
+      <div class="hud-cell hud-cell--wide">
+        <dt>Sky &amp; Breeze</dt>
+        <dd id="hud-weather">listening for the weather relay…</dd>
+      </div>
+    </dl>
+  </header>
+
+  <!-- domain mode switcher -->
+  <nav class="mode-switcher" id="mode-switcher" aria-label="Commons domain modes">
+    <button type="button" class="mode-btn is-active" data-mode="map">Radar Map</button>
+    <button type="button" class="mode-btn" data-mode="district">District Grid</button>
+    <button type="button" class="mode-btn" data-mode="incubator">3D Incubator</button>
+    <button type="button" class="mode-btn" data-mode="ar">AR Scanner</button>
+  </nav>
+
+  <!-- dev walk rig: manual position nudging while the satellite fix settles -->
+  <div class="dev-walk-rig">
+    <button type="button" class="hud-btn" id="btn-dev-walk" aria-expanded="false">Dev Walk</button>
+    <div class="dev-dpad" id="dev-dpad" hidden aria-label="Dev walk direction pad">
+      <button type="button" class="dpad-btn" data-nudge="n" aria-label="walk north">N</button>
+      <button type="button" class="dpad-btn" data-nudge="w" aria-label="walk west">W</button>
+      <button type="button" class="dpad-btn dpad-btn--pivot" data-nudge="recenter" aria-label="recenter on satellite fix">✳</button>
+      <button type="button" class="dpad-btn" data-nudge="e" aria-label="walk east">E</button>
+      <button type="button" class="dpad-btn" data-nudge="s" aria-label="walk south">S</button>
+    </div>
+  </div>
+
+  <!-- makerspace build tray -->
+  <div class="build-tray" id="build-tray" aria-label="Makerspace build tray">
+    <button type="button" class="build-btn" data-blueprint="solar-array">Solar Array</button>
+    <button type="button" class="build-btn" data-blueprint="battery-bank">Battery Bank</button>
+    <button type="button" class="build-btn" data-blueprint="hydro-farm">Hydro-Farm</button>
+    <button type="button" class="build-btn" data-blueprint="makerspace">Makerspace</button>
+    <button type="button" class="build-btn build-btn--stake" id="btn-stake-parcel">Stake Parcel ($150)</button>
+  </div>
+
+  <!-- citizen chatter drifting across the commons -->
+  <div id="npc-bubble-layer" aria-live="polite"></div>
+
+  <!-- 3D incubator bay -->
+  <section id="incubator-container" class="domain-stage" hidden aria-label="Incubator tier ladder">
+    <h2>Maker Incubator</h2>
+    <ol id="incubator-ladder" class="incubator-ladder"></ol>
+    <p id="incubator-next-hint" class="incubator-hint"></p>
+  </section>
+
+  <!-- AR scanner overlay -->
+  <div id="ar-overlay" class="domain-stage" hidden aria-label="Augmented reality scanner">
+    <video id="ar-video" autoplay playsinline muted></video>
+    <canvas id="ar-canvas"></canvas>
+    <p id="ar-hint" class="ar-hint">sweep the lens across your roofline to ghost nearby harvest stock</p>
+  </div>
+
+  <!-- collapsible policy drawer: the commons compact -->
+  <aside id="policy-drawer" class="policy-drawer is-collapsed" aria-label="Commons compact policy drawer">
+    <button type="button" class="hud-btn drawer-toggle" id="btn-policy-toggle" aria-expanded="false">
+      Commons Compact
+    </button>
+    <div class="drawer-body">
+      <label class="policy-slider" for="slider-price-cap">
+        <span>Price Cap Strictness</span>
+        <input type="range" id="slider-price-cap" min="0" max="100" value="0" step="1">
+      </label>
+      <label class="policy-slider" for="slider-permit">
+        <span>Permit Strictness</span>
+        <input type="range" id="slider-permit" min="0" max="100" value="0" step="1">
+      </label>
+      <label class="policy-slider" for="slider-redistribution">
+        <span>Redistribution Levy</span>
+        <input type="range" id="slider-redistribution" min="0" max="60" value="5" step="1">
+      </label>
+      <dl class="policy-readouts">
+        <div>
+          <dt>Market Efficiency</dt>
+          <dd id="readout-market-efficiency">95%</dd>
+        </div>
+        <div>
+          <dt>Permit Delay</dt>
+          <dd id="readout-permit-delay">0 s</dd>
+        </div>
+        <div>
+          <dt>Capital Flight</dt>
+          <dd id="readout-capital-flight">stable</dd>
+        </div>
+      </dl>
+    </div>
+  </aside>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/6.20.0/maplibre-gl.js"></script>
+  <script type="module" src="./src/app.js"></script>
+</body>
+</html>

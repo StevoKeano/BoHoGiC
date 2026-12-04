@@ -1,0 +1,605 @@
+// BoHoGiC commons console — the browser-side steward of the homestead grid.
+// Wires the simulation engine, terrain relays, and workshop acoustics into the
+// radar map, district grid, 3D incubator, and AR scanner modes.
+
+import {
+  createInitialState,
+  stepSimulationTick,
+  computeMarketEfficiency,
+  getPermitDelaySeconds,
+  INCUBATOR_THRESHOLDS,
+} from './sim-engine.js';
+import {
+  getSectorKey,
+  fetchSectorPOIs,
+  fetchLiveWeather,
+  fetchParcelElevation,
+  reverseGeocodeSector,
+} from './api-client.js';
+import { createAudioSynth } from './audio-synth.js';
+
+// --- commons constants -------------------------------------------------------------
+
+const HOME_BASE = [-97.975, 30.355];
+const LEDGER_KEY = 'bohogic:commons-ledger';
+const STAKE_COST = 150;
+const HARVEST_RADIUS_M = 40;
+const SCANNER_RADIUS_M = 120;
+const WALK_NUDGE_DEG = 0.00025;
+const TICK_MS = 1000;
+const WEATHER_RECHECK_MS = 10 * 60 * 1000;
+
+const NODE_BLUEPRINTS = {
+  'solar-array': { kind: 'solar', tier: 1, cost: 200, heightM: 5, label: 'Solar Array' },
+  'battery-bank': { kind: 'battery', tier: 1, cost: 220, heightM: 6, label: 'Battery Bank' },
+  'hydro-farm': { kind: 'wind', tier: 2, cost: 420, heightM: 14, label: 'Hydro-Farm' },
+  makerspace: { kind: 'makerspace', tier: 2, cost: 520, heightM: 10, label: 'Makerspace' },
+};
+
+const RESOURCE_HUES = {
+  biomass: '#7fae7a',
+  high_voltage_salvage: '#f2b134',
+  community_credit: '#e6d158',
+  solar_copper: '#e2874f',
+};
+
+// --- commons ledger persistence ------------------------------------------------------
+
+function loadLedger() {
+  try {
+    const raw = globalThis.localStorage.getItem(LEDGER_KEY);
+    if (!raw) return createInitialState();
+    const state = JSON.parse(raw);
+    if (
+      typeof state.capital !== 'number' ||
+      !Array.isArray(state.parcels) ||
+      !state.policies ||
+      !state.avatar
+    ) {
+      return createInitialState();
+    }
+    return state;
+  } catch {
+    return createInitialState();
+  }
+}
+
+function saveLedger(state) {
+  try {
+    globalThis.localStorage.setItem(LEDGER_KEY, JSON.stringify(state));
+  } catch {
+    // a full browser vault must never interrupt the grid
+  }
+}
+
+// --- survey geometry helpers ------------------------------------------------------------
+
+function circlePolygon(lng, lat, radiusMeters, steps = 64) {
+  const dLat = radiusMeters / 111320;
+  const dLng = radiusMeters / (111320 * Math.cos((lat * Math.PI) / 180));
+  const ring = [];
+  for (let i = 0; i <= steps; i += 1) {
+    const angle = (i / steps) * Math.PI * 2;
+    ring.push([lng + dLng * Math.cos(angle), lat + dLat * Math.sin(angle)]);
+  }
+  return { type: 'Polygon', coordinates: [ring] };
+}
+
+function sectorSquareGeometry(sectorLat, sectorLon) {
+  const east = sectorLon + 0.005;
+  const north = sectorLat + 0.005;
+  return {
+    type: 'Polygon',
+    coordinates: [[[sectorLon, sectorLat], [east, sectorLat], [east, north], [sectorLon, north], [sectorLon, sectorLat]]],
+  };
+}
+
+function parseSectorKey(key) {
+  const [latPart, lonPart] = key.split('_');
+  return { lat: Number.parseFloat(latPart), lon: Number.parseFloat(lonPart) };
+}
+
+// --- boot the commons ---------------------------------------------------------------------
+
+let state = loadLedger();
+let weather = { shortwave_radiation: 800, wind_speed_10m: 8 };
+let surveyPosition = { lng: HOME_BASE[0], lat: HOME_BASE[1] };
+let resourceNodes = [];
+let activeBlueprint = null;
+let stakeArmed = false;
+let tickCount = 0;
+let lastSectorKey = null;
+
+const synth = createAudioSynth();
+globalThis.addEventListener('pointerdown', () => synth.unlock(), { once: true });
+
+const map = new maplibregl.Map({
+  container: 'map',
+  style: 'https://tiles.openfreemap.org/styles/liberty',
+  center: HOME_BASE,
+  zoom: 16.5,
+  pitch: 60,
+  attributionControl: true,
+});
+map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'top-right');
+
+const avatarMarker = new maplibregl.Marker({ element: document.createElement('div') })
+  .setLngLat([surveyPosition.lng, surveyPosition.lat])
+  .addTo(map);
+avatarMarker.getElement().classList.add('avatar-marker');
+
+function emptyFeatureCollection() {
+  return { type: 'FeatureCollection', features: [] };
+}
+
+map.on('load', () => {
+  raiseDistrictBuildings();
+
+  map.addSource('commons-rings', { type: 'geojson', data: emptyFeatureCollection() });
+  map.addLayer({
+    id: 'harvest-halo',
+    type: 'fill',
+    source: 'commons-rings',
+    filter: ['==', ['get', 'ringKind'], 'harvest'],
+    paint: { 'fill-color': '#f2b134', 'fill-opacity': 0.14 },
+  });
+  map.addLayer({
+    id: 'harvest-rim',
+    type: 'line',
+    source: 'commons-rings',
+    filter: ['==', ['get', 'ringKind'], 'harvest'],
+    paint: { 'line-color': '#f2b134', 'line-width': 1.4, 'line-opacity': 0.7 },
+  });
+  map.addLayer({
+    id: 'scanner-rim',
+    type: 'line',
+    source: 'commons-rings',
+    filter: ['==', ['get', 'ringKind'], 'scanner'],
+    paint: { 'line-color': '#33c98b', 'line-width': 1.6, 'line-dasharray': [2, 3], 'line-opacity': 0.85 },
+  });
+  map.addLayer({
+    id: 'staked-parcels',
+    type: 'fill',
+    source: 'commons-rings',
+    filter: ['==', ['get', 'ringKind'], 'parcel'],
+    paint: { 'fill-color': '#33c98b', 'fill-opacity': 0.08 },
+  });
+  map.addLayer({
+    id: 'parcel-fenceline',
+    type: 'line',
+    source: 'commons-rings',
+    filter: ['==', ['get', 'ringKind'], 'parcel'],
+    paint: { 'line-color': '#33c98b', 'line-width': 1.2, 'line-dasharray': [1, 2] },
+  });
+
+  map.addSource('resource-nodes', { type: 'geojson', data: emptyFeatureCollection() });
+  map.addLayer({
+    id: 'resource-beacons',
+    type: 'circle',
+    source: 'resource-nodes',
+    paint: {
+      'circle-radius': 5,
+      'circle-color': ['match', ['get', 'resource'], ...Object.entries(RESOURCE_HUES).flat(), '#9aa79a'],
+      'circle-stroke-color': '#10241c',
+      'circle-stroke-width': 1.5,
+      'circle-opacity': 0.9,
+    },
+  });
+
+  map.addSource('homestead-structures', { type: 'geojson', data: emptyFeatureCollection() });
+  map.addLayer({
+    id: 'homestead-structures-3d',
+    type: 'fill-extrusion',
+    source: 'homestead-structures',
+    paint: {
+      'fill-extrusion-color': ['match', ['get', 'kind'], 'solar', '#f2b134', 'battery', '#e2874f', 'makerspace', '#33c98b', '#7fae7a'],
+      'fill-extrusion-height': ['get', 'heightM'],
+      'fill-extrusion-base': 0,
+      'fill-extrusion-opacity': 0.92,
+    },
+  });
+
+  renderAll();
+  settleSatelliteFix();
+  runSectorSurvey();
+  fetchWeatherFeed();
+  setInterval(simulationTick, TICK_MS);
+  setInterval(fetchWeatherFeed, WEATHER_RECHECK_MS);
+});
+
+function raiseDistrictBuildings() {
+  // lift Liberty's vector buildings on render_height so the evening canopy casts grid shadows
+  const chartLayers = map.getStyle().layers ?? [];
+  for (const layer of chartLayers) {
+    if (layer.type === 'fill' && layer.id.includes('building') && layer['source-layer']) {
+      map.addLayer(
+        {
+          id: `${layer.id}-extruded`,
+          type: 'fill-extrusion',
+          source: layer.source,
+          'source-layer': layer['source-layer'],
+          minzoom: layer.minzoom,
+          filter: layer.filter,
+          paint: {
+            'fill-extrusion-color': '#22402f',
+            'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 6],
+            'fill-extrusion-opacity': 0.8,
+          },
+        },
+        layer.id
+      );
+      map.setLayoutProperty(layer.id, 'visibility', 'none');
+    }
+  }
+}
+
+// --- satellite fix + dev walk -----------------------------------------------------------------
+
+function settleSatelliteFix() {
+  if (!('geolocation' in globalThis.navigator)) return;
+  globalThis.navigator.geolocation.watchPosition(
+    (fix) => {
+      surveyPosition = { lng: fix.coords.longitude, lat: fix.coords.latitude };
+      avatarMarker.setLngLat(surveyPosition);
+      onStewardMoved();
+    },
+    () => {
+      // no fix, no fuss — the steward keeps walking from the last known berth
+    },
+    { enableHighAccuracy: true, maximumAge: 5000, timeout: 12000 }
+  );
+}
+
+function nudgeSteward(direction) {
+  if (direction === 'n') surveyPosition.lat += WALK_NUDGE_DEG;
+  else if (direction === 's') surveyPosition.lat -= WALK_NUDGE_DEG;
+  else if (direction === 'e') surveyPosition.lng += WALK_NUDGE_DEG;
+  else if (direction === 'w') surveyPosition.lng -= WALK_NUDGE_DEG;
+  else surveyPosition = { lng: HOME_BASE[0], lat: HOME_BASE[1] };
+  avatarMarker.setLngLat(surveyPosition);
+  map.easeTo({ center: [surveyPosition.lng, surveyPosition.lat], duration: 300 });
+  onStewardMoved();
+}
+
+function onStewardMoved() {
+  const sectorKey = getSectorKey(surveyPosition.lat, surveyPosition.lng);
+  if (sectorKey !== lastSectorKey) runSectorSurvey();
+  renderRings();
+}
+
+document.getElementById('btn-dev-walk').addEventListener('click', () => {
+  const pad = document.getElementById('dev-dpad');
+  const toggle = document.getElementById('btn-dev-walk');
+  pad.hidden = !pad.hidden;
+  toggle.setAttribute('aria-expanded', String(!pad.hidden));
+});
+
+for (const padBtn of document.querySelectorAll('#dev-dpad .dpad-btn')) {
+  padBtn.addEventListener('click', () => nudgeSteward(padBtn.dataset.nudge));
+}
+
+map.on('click', (event) => {
+  surveyPosition = { lng: event.lngLat.lng, lat: event.lngLat.lat };
+  avatarMarker.setLngLat(surveyPosition);
+  if (stakeArmed) {
+    stakeArmed = false;
+    stakeCurrentParcel();
+  } else if (activeBlueprint) {
+    raiseStructure(activeBlueprint, surveyPosition);
+  }
+  onStewardMoved();
+});
+
+// --- terrain relays ------------------------------------------------------------------------------
+
+async function runSectorSurvey() {
+  lastSectorKey = getSectorKey(surveyPosition.lat, surveyPosition.lng);
+  const features = await fetchSectorPOIs(surveyPosition.lat, surveyPosition.lng);
+  resourceNodes = features;
+  const census = {
+    type: 'FeatureCollection',
+    features: resourceNodes.map((node) => ({
+      type: 'Feature',
+      properties: { id: node.id, type: node.type, resource: node.resource, amount: node.amount },
+      geometry: { type: 'Point', coordinates: [node.lon, node.lat] },
+    })),
+  };
+  const source = map.getSource('resource-nodes');
+  if (source) source.setData(census);
+  const place = await reverseGeocodeSector(surveyPosition.lat, surveyPosition.lng);
+  if (place) {
+    document.getElementById('hud-weather').dataset.place = place.label;
+  }
+}
+
+async function fetchWeatherFeed() {
+  const sky = await fetchLiveWeather(surveyPosition.lat, surveyPosition.lng);
+  weather = {
+    shortwave_radiation: sky.shortwave_radiation ?? 800,
+    wind_speed_10m: sky.wind_speed_10m ?? 8,
+  };
+  const sunMark = sky.is_day ? '☀' : '☾';
+  const skyShare = Math.round(sky.cloud_cover ?? 0);
+  document.getElementById('hud-weather').textContent =
+    `${Math.round(sky.temperature_2m ?? 24)}°C · ${sunMark} · sky ${skyShare}% · breeze ${Math.round(weather.wind_speed_10m)} km/h`;
+}
+
+async function stakeCurrentParcel() {
+  const sectorKey = getSectorKey(surveyPosition.lat, surveyPosition.lng);
+  if (state.parcels.some((parcel) => parcel.id === sectorKey && parcel.owner === 'player')) return;
+  if (state.capital < STAKE_COST) return;
+  const elevation = await fetchParcelElevation(surveyPosition.lat, surveyPosition.lng);
+  state.capital -= STAKE_COST;
+  const quant = parseSectorKey(sectorKey);
+  state.parcels.push({
+    id: sectorKey,
+    lat: quant.lat,
+    lon: quant.lon,
+    elevation,
+    owner: 'player',
+    integrity: 60,
+    nodes: [],
+  });
+  synth.playDividend();
+  saveLedger(state);
+  renderAll();
+}
+
+function raiseStructure(blueprintKey, berth) {
+  const blueprint = NODE_BLUEPRINTS[blueprintKey];
+  if (!blueprint) return;
+  const sectorKey = getSectorKey(berth.lat, berth.lon);
+  const parcel = state.parcels.find((p) => p.id === sectorKey && p.owner === 'player');
+  if (!parcel || state.capital < blueprint.cost) return;
+  state.capital -= blueprint.cost;
+  parcel.nodes.push({
+    id: `${blueprintKey}-${state.tick}-${parcel.nodes.length}`,
+    type: blueprint.kind,
+    tier: blueprint.tier,
+    efficiency: 1.0,
+  });
+  const source = map.getSource('homestead-structures');
+  if (source) {
+    const census = source.getData ? source.getData() : emptyFeatureCollection();
+    census.features.push({
+      type: 'Feature',
+      properties: { kind: blueprint.kind, heightM: blueprint.heightM },
+      geometry: circlePolygon(berth.lng, berth.lat, 6, 12),
+    });
+    source.setData(census);
+  }
+  synth.playHarvest();
+  saveLedger(state);
+}
+
+for (const buildBtn of document.querySelectorAll('#build-tray .build-btn[data-blueprint]')) {
+  buildBtn.addEventListener('click', () => {
+    if (activeBlueprint === buildBtn.dataset.blueprint) {
+      activeBlueprint = null;
+      buildBtn.classList.remove('is-selected');
+    } else {
+      document.querySelectorAll('#build-tray .build-btn').forEach((b) => b.classList.remove('is-selected'));
+      activeBlueprint = buildBtn.dataset.blueprint;
+      buildBtn.classList.add('is-selected');
+    }
+  });
+}
+
+document.getElementById('btn-stake-parcel').addEventListener('click', () => {
+  stakeArmed = !stakeArmed;
+  document.getElementById('btn-stake-parcel').classList.toggle('is-selected', stakeArmed);
+});
+
+// --- map rendering ---------------------------------------------------------------------------------
+
+function renderRings() {
+  const features = [];
+  features.push({
+    type: 'Feature',
+    properties: { ringKind: 'scanner' },
+    geometry: { type: 'LineString', coordinates: circlePolygon(surveyPosition.lng, surveyPosition.lat, SCANNER_RADIUS_M).coordinates[0] },
+  });
+  for (const parcel of state.parcels) {
+    if (parcel.owner !== 'player') continue;
+    features.push({
+      type: 'Feature',
+      properties: { ringKind: 'parcel' },
+      geometry: sectorSquareGeometry(parcel.lat, parcel.lon),
+    });
+    for (const node of parcel.nodes) {
+      features.push({
+        type: 'Feature',
+        properties: { ringKind: 'harvest' },
+        geometry: circlePolygon(parcel.lon, parcel.lat, HARVEST_RADIUS_M),
+      });
+    }
+  }
+  const source = map.getSource('commons-rings');
+  if (source) source.setData({ type: 'FeatureCollection', features });
+}
+
+function renderAll() {
+  renderRings();
+  renderHud();
+  renderPolicyReadouts();
+  renderIncubatorLadder();
+}
+
+// --- HUD + citizen chatter ---------------------------------------------------------------------------
+
+const currency = (value) => `$${Math.round(value).toLocaleString('en-US')}`;
+
+function renderHud() {
+  document.getElementById('hud-networth').textContent = currency(state.netWorth);
+  document.getElementById('hud-cashflow').textContent =
+    `$${(state.passiveCashflowDelta ?? 0).toFixed(2)}/tick`;
+  document.getElementById('hud-energy').textContent =
+    `${Math.round(state.energyStored)} / ${state.energyCapacity} kWh`;
+  const gridReadout = document.getElementById('hud-grid-status');
+  gridReadout.textContent = state.gridStatus;
+  gridReadout.dataset.state = state.gridStatus;
+}
+
+function releaseCitizenChatter() {
+  const layer = document.getElementById('npc-bubble-layer');
+  layer.textContent = '';
+  for (const utterance of state.npcBubbles.slice(0, 3)) {
+    const bubble = document.createElement('div');
+    bubble.className = 'npc-bubble';
+    bubble.textContent = utterance;
+    layer.appendChild(bubble);
+  }
+}
+
+// --- the heartbeat: one simulation tick per second ------------------------------------------------------
+
+function simulationTick() {
+  tickCount += 1;
+  const previous = state;
+  state = stepSimulationTick(state, weather);
+  soundingTheSignals(previous, state);
+  releaseCitizenChatter();
+  renderAll();
+  saveLedger(state);
+}
+
+function soundingTheSignals(previous, next) {
+  if (next.gridStatus === 'BROWNOUT' && previous.gridStatus !== 'BROWNOUT') {
+    synth.playBrownout();
+  } else if (next.permitDelaySeconds > 0 && previous.permitDelaySeconds === 0) {
+    synth.playPermitFriction();
+  } else if (next.avatar.incubatorTier > previous.avatar.incubatorTier) {
+    synth.playDividend();
+  } else if ((next.passiveCashflowDelta ?? 0) > 0 && tickCount % 4 === 0) {
+    synth.playHarvest();
+  }
+}
+
+// --- commons compact (policy drawer) ---------------------------------------------------------------------
+
+const drawer = document.getElementById('policy-drawer');
+document.getElementById('btn-policy-toggle').addEventListener('click', () => {
+  drawer.classList.toggle('is-collapsed');
+  const expanded = !drawer.classList.contains('is-collapsed');
+  document.getElementById('btn-policy-toggle').setAttribute('aria-expanded', String(expanded));
+});
+
+document.getElementById('slider-price-cap').addEventListener('input', (event) => {
+  state.policies.priceCapStrictness = Number(event.target.value) / 100;
+  renderPolicyReadouts();
+});
+
+document.getElementById('slider-permit').addEventListener('input', (event) => {
+  state.policies.permitStrictness = Number(event.target.value) / 100;
+  renderPolicyReadouts();
+});
+
+document.getElementById('slider-redistribution').addEventListener('input', (event) => {
+  state.policies.redistributionRate = Number(event.target.value) / 100;
+  renderPolicyReadouts();
+});
+
+function renderPolicyReadouts() {
+  const efficiency = computeMarketEfficiency(state.policies);
+  document.getElementById('readout-market-efficiency').textContent =
+    `${Math.round(efficiency * 100)}%`;
+  document.getElementById('readout-permit-delay').textContent =
+    `${getPermitDelaySeconds(state.policies)} s`;
+  const tieredWorkshops = state.parcels.reduce(
+    (sum, parcel) => sum + parcel.nodes.filter((node) => node.tier >= 2).length,
+    0
+  );
+  const flightRisk = state.policies.redistributionRate > 0.18 && tieredWorkshops > 0;
+  const flightReadout = document.getElementById('readout-capital-flight');
+  flightReadout.textContent = flightRisk ? 'makerspace exodus risk' : 'stable';
+  flightReadout.classList.toggle('is-flight-risk', flightRisk);
+}
+
+// --- incubator bay ---------------------------------------------------------------------------------------
+
+function renderIncubatorLadder() {
+  const ladder = document.getElementById('incubator-ladder');
+  if (!ladder) return;
+  ladder.textContent = '';
+  INCUBATOR_THRESHOLDS.forEach((threshold, index) => {
+    const rung = document.createElement('li');
+    rung.className = 'incubator-rung';
+    const tier = index + 1;
+    if (tier === state.avatar.incubatorTier) rung.classList.add('is-current');
+    rung.textContent = `Tier ${tier} — ${currency(threshold)} net worth`;
+    ladder.appendChild(rung);
+  });
+  const nextThreshold = INCUBATOR_THRESHOLDS[state.avatar.incubatorTier];
+  document.getElementById('incubator-next-hint').textContent = nextThreshold
+    ? `next charter tier at ${currency(nextThreshold)} net worth`
+    : 'grand charter tier reached — the commons hums at full tilt';
+}
+
+// --- AR scanner ---------------------------------------------------------------------------------------------
+
+const modeButtons = document.querySelectorAll('.mode-btn[data-mode]');
+for (const button of modeButtons) {
+  button.addEventListener('click', () => {
+    const mode = button.dataset.mode;
+    document.body.dataset.mode = mode;
+    for (const other of modeButtons) other.classList.toggle('is-active', other === button);
+    document.getElementById('incubator-container').hidden = mode !== 'incubator';
+    const arOverlay = document.getElementById('ar-overlay');
+    arOverlay.hidden = mode !== 'ar';
+    if (mode === 'map') map.easeTo({ pitch: 60, zoom: 16.5, duration: 700 });
+    if (mode === 'district') map.easeTo({ pitch: 0, zoom: 15, duration: 700 });
+    if (mode === 'ar') openScannerLens();
+    else closeScannerLens();
+    renderIncubatorLadder();
+  });
+}
+
+async function openScannerLens() {
+  const video = document.getElementById('ar-video');
+  const hint = document.getElementById('ar-hint');
+  try {
+    const stream = await globalThis.navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+    video.srcObject = stream;
+    hint.textContent = 'sweep the lens across your roofline to ghost nearby harvest stock';
+    paintScannerGhosts();
+  } catch {
+    hint.textContent = 'camera dark — ghost overlay dims until the lens wakes';
+  }
+}
+
+function closeScannerLens() {
+  const video = document.getElementById('ar-video');
+  const stream = video.srcObject;
+  if (stream) {
+    for (const track of stream.getTracks()) track.stop();
+    video.srcObject = null;
+  }
+}
+
+function paintScannerGhosts() {
+  const canvas = document.getElementById('ar-canvas');
+  const context = canvas.getContext('2d');
+  if (!context) return;
+  canvas.width = canvas.clientWidth;
+  canvas.height = canvas.clientHeight;
+  const cx = canvas.width / 2;
+  const cy = canvas.height / 2;
+  context.clearRect(0, 0, canvas.width, canvas.height);
+  context.strokeStyle = 'rgba(51, 201, 139, 0.85)';
+  context.setLineDash([6, 8]);
+  context.beginPath();
+  context.arc(cx, cy, Math.min(canvas.width, canvas.height) * 0.34, 0, Math.PI * 2);
+  context.stroke();
+  context.setLineDash([]);
+  context.fillStyle = 'rgba(242, 177, 52, 0.9)';
+  context.font = '13px sans-serif';
+  for (const node of resourceNodes.slice(0, 8)) {
+    const dLat = (node.lat - surveyPosition.lat) * 111320;
+    const dLng = (node.lon - surveyPosition.lng) * 111320 * Math.cos((surveyPosition.lat * Math.PI) / 180);
+    const distance = Math.hypot(dLat, dLng);
+    if (distance > SCANNER_RADIUS_M) continue;
+    const ghostX = cx + dLng * 1.4;
+    const ghostY = cy - dLat * 1.4;
+    context.fillText(`${node.type} · ${currency(node.amount)}`, ghostX, ghostY);
+  }
+}

@@ -1,0 +1,431 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  createInitialState,
+  computeMarketEfficiency,
+  getPermitDelaySeconds,
+  stepSimulationTick,
+} from '../src/sim-engine.js';
+
+const round = (x) => Math.round(x * 1000) / 1000;
+
+// ---------------------------------------------------------------------------
+// createInitialState
+// ---------------------------------------------------------------------------
+
+test('createInitialState returns the default economic baseline', () => {
+  const s = createInitialState();
+  assert.equal(s.capital, 500);
+  assert.equal(s.netWorth, 500);
+  assert.equal(s.energyStored, 50);
+  assert.equal(s.energyCapacity, 200);
+  assert.deepEqual(s.policies, {
+    priceCapStrictness: 0.0,
+    permitStrictness: 0.0,
+    redistributionRate: 0.05,
+  });
+  assert.deepEqual(s.parcels, []);
+  assert.deepEqual(s.npcBubbles, []);
+  assert.deepEqual(s.avatar, {
+    energy: 100,
+    techSkill: 1,
+    passiveCashflow: 0,
+    incubatorTier: 1,
+  });
+});
+
+test('createInitialState parcel shape contract', () => {
+  const s = createInitialState();
+  s.parcels.push({
+    id: 'p1',
+    lat: 12.5,
+    lon: -8.25,
+    elevation: 300,
+    owner: null,
+    integrity: 60,
+    nodes: [],
+  });
+  const p = s.parcels[0];
+  for (const key of ['id', 'lat', 'lon', 'elevation', 'owner', 'integrity', 'nodes']) {
+    assert.ok(key in p, `parcel should expose "${key}"`);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// computeMarketEfficiency
+// ---------------------------------------------------------------------------
+
+test('computeMarketEfficiency uses the prescribed policy formula', () => {
+  const policies = { priceCapStrictness: 0.25, permitStrictness: 0.1, redistributionRate: 0.3 };
+  const expected =
+    (1 - Math.pow(0.3, 1.6)) * (1 - 0.65 * 0.25) * (1 - 0.4 * 0.1);
+  assert.equal(computeMarketEfficiency(policies), expected);
+});
+
+test('computeMarketEfficiency: fully floating market returns exactly 1.0', () => {
+  assert.equal(
+    computeMarketEfficiency({ priceCapStrictness: 0, permitStrictness: 0, redistributionRate: 0 }),
+    1.0
+  );
+});
+
+test('computeMarketEfficiency: heavy controls drop efficiency below 0.25', () => {
+  const e = computeMarketEfficiency({
+    priceCapStrictness: 0.8,
+    permitStrictness: 0.8,
+    redistributionRate: 0.5,
+  });
+  assert.ok(e < 0.25, `expected < 0.25, got ${e}`);
+});
+
+test('computeMarketEfficiency: result stays clamped within [0, 1]', () => {
+  for (const policies of [
+    { priceCapStrictness: 0, permitStrictness: 0, redistributionRate: 0 },
+    { priceCapStrictness: 1, permitStrictness: 1, redistributionRate: 1 },
+    { priceCapStrictness: 0.9, permitStrictness: 0.4, redistributionRate: 0.6 },
+  ]) {
+    const e = computeMarketEfficiency(policies);
+    assert.ok(e >= 0 && e <= 1, `efficiency ${e} out of [0,1] for ${JSON.stringify(policies)}`);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// getPermitDelaySeconds
+// ---------------------------------------------------------------------------
+
+test('getPermitDelaySeconds: negligible strictness yields zero delay', () => {
+  assert.equal(getPermitDelaySeconds({ permitStrictness: 0.0 }), 0);
+  assert.equal(getPermitDelaySeconds({ permitStrictness: 0.05 }), 0);
+});
+
+test('getPermitDelaySeconds: scales with strictness using default base', () => {
+  assert.equal(getPermitDelaySeconds({ permitStrictness: 0.1 }), 30);
+  assert.equal(getPermitDelaySeconds({ permitStrictness: 0.5 }), 150);
+  assert.equal(getPermitDelaySeconds({ permitStrictness: 0.8 }), Math.round(60 * 0.8 * 5));
+});
+
+test('getPermitDelaySeconds: respects a custom base duration', () => {
+  assert.equal(getPermitDelaySeconds({ permitStrictness: 0.3 }, 120), 180);
+});
+
+// ---------------------------------------------------------------------------
+// stepSimulationTick — purity
+// ---------------------------------------------------------------------------
+
+test('stepSimulationTick is pure: frozen input is never mutated', () => {
+  const state = createInitialState();
+  state.capital = 0;
+  state.parcels.push({
+    id: 'p1',
+    lat: 0,
+    lon: 0,
+    elevation: 100,
+    owner: 'player',
+    integrity: 100,
+    nodes: [{ id: 'n1', type: 'solar', tier: 1, efficiency: 1.0 }],
+  });
+  Object.freeze(state);
+  Object.freeze(state.policies);
+  Object.freeze(state.avatar);
+  Object.freeze(state.parcels);
+  Object.freeze(state.parcels[0]);
+  Object.freeze(state.parcels[0].nodes);
+  Object.freeze(state.parcels[0].nodes[0]);
+  Object.freeze(state.npcBubbles);
+
+  const next = stepSimulationTick(state);
+  assert.notStrictEqual(next, state);
+  assert.equal(next.parcels[0].nodes.length, 1);
+  assert.equal(next.parcels[0].integrity, 100);
+});
+
+// ---------------------------------------------------------------------------
+// Property Rights rule
+// ---------------------------------------------------------------------------
+
+test('property rights: unowned parcels decay, staked parcels accrue integrity', () => {
+  const s = createInitialState();
+  s.parcels.push(
+    { id: 'unowned', lat: 0, lon: 0, elevation: 100, owner: null, integrity: 50, nodes: [] },
+    { id: 'staked', lat: 1, lon: 1, elevation: 100, owner: 'player', integrity: 50, nodes: [] }
+  );
+  const next = stepSimulationTick(s);
+  assert.equal(next.parcels[0].integrity, 49.5);
+  assert.equal(next.parcels[1].integrity, 50.2);
+  assert.equal(next.unownedYieldMultiplier, 0.35);
+  assert.equal(next.stakedYieldMultiplier, 1.15);
+});
+
+test('property rights: integrity clamps at 0 and 100', () => {
+  const s = createInitialState();
+  s.parcels.push(
+    { id: 'dying', lat: 0, lon: 0, elevation: 100, owner: null, integrity: 0.2, nodes: [] },
+    { id: 'solid', lat: 1, lon: 1, elevation: 100, owner: 'player', integrity: 99.9, nodes: [] }
+  );
+  const next = stepSimulationTick(s);
+  assert.equal(next.parcels[0].integrity, 0);
+  assert.equal(next.parcels[1].integrity, 100);
+});
+
+// ---------------------------------------------------------------------------
+// Solar & wind weather scaling
+// ---------------------------------------------------------------------------
+
+test('stepSimulationTick defaults to the reference weather when omitted', () => {
+  const base = createInitialState();
+  base.parcels.push({
+    id: 'p1',
+    lat: 0,
+    lon: 0,
+    elevation: 100,
+    owner: 'player',
+    integrity: 100,
+    nodes: [{ id: 'n1', type: 'solar', tier: 1, efficiency: 1.0 }],
+  });
+
+  const def = stepSimulationTick(structuredClone(base));
+  const calm = stepSimulationTick(structuredClone(base), {
+    shortwave_radiation: 100,
+    wind_speed_10m: 1,
+  });
+
+  assert.equal(def.solarFactor, 0.8);
+  assert.equal(def.windFactor, 8 / 12);
+  assert.ok(
+    def.energyStored > calm.energyStored,
+    `default weather (${def.energyStored}) should generate more stored energy than calm (${calm.energyStored})`
+  );
+});
+
+test('wind scaling is capped at 1.5 and gains an elevation bonus', () => {
+  const s = createInitialState();
+  s.parcels.push({
+    id: 'mesa',
+    lat: 0,
+    lon: 0,
+    elevation: 500,
+    owner: 'player',
+    integrity: 100,
+    nodes: [{ id: 'n1', type: 'wind', tier: 1, efficiency: 1.0 }],
+  });
+  const next = stepSimulationTick(s, { shortwave_radiation: 500, wind_speed_10m: 12 });
+  assert.equal(next.windFactor, 1.4);
+  const capped = stepSimulationTick(createInitialState(), {
+    shortwave_radiation: 500,
+    wind_speed_10m: 60,
+  });
+  assert.equal(capped.windFactor, 1.5);
+});
+
+// ---------------------------------------------------------------------------
+// Price Ceiling rule
+// ---------------------------------------------------------------------------
+
+test('price ceiling: brownout when cap bites and demand exceeds effective supply', () => {
+  const s = createInitialState();
+  s.capital = 5000;
+  s.parcels.push(
+    {
+      id: 'busy',
+      lat: 0,
+      lon: 0,
+      elevation: 100,
+      owner: 'player',
+      integrity: 100,
+      nodes: [{ id: 'n1', type: 'solar', tier: 1, efficiency: 1.0 }],
+    },
+    { id: 'empty', lat: 1, lon: 1, elevation: 100, owner: 'player', integrity: 100, nodes: [] }
+  );
+  s.policies.priceCapStrictness = 0.6;
+
+  const next = stepSimulationTick(s);
+  assert.equal(next.gridStatus, 'BROWNOUT');
+  assert.equal(next.autoBuildEnabled, false);
+  const empty = next.parcels.find((p) => p.id === 'empty');
+  assert.equal(empty.nodes.length, 0, 'brownout must halt automatic node construction');
+  assert.equal(next.permitDelaySeconds, 0);
+});
+
+test('price ceiling: mild caps never trip the brownout rule', () => {
+  const s = createInitialState();
+  s.policies.priceCapStrictness = 0.4;
+  s.parcels.push({
+    id: 'p1',
+    lat: 0,
+    lon: 0,
+    elevation: 100,
+    owner: 'player',
+    integrity: 100,
+    nodes: [{ id: 'n1', type: 'solar', tier: 1, efficiency: 1.0 }],
+  });
+  const next = stepSimulationTick(s);
+  assert.equal(next.gridStatus, 'OPERATIONAL');
+  assert.equal(next.autoBuildEnabled, true);
+});
+
+test('open market: surplus energy stores and capital grows via passive cashflow', () => {
+  const s = createInitialState();
+  s.capital = 3000;
+  s.parcels.push({
+    id: 'p1',
+    lat: 0,
+    lon: 0,
+    elevation: 100,
+    owner: 'player',
+    integrity: 100,
+    nodes: [{ id: 'n1', type: 'solar', tier: 1, efficiency: 1.0 }],
+  });
+  const next = stepSimulationTick(s);
+  assert.equal(next.parcels[0].nodes.length, 2, 'a free market should auto-expand the makerspace');
+  assert.ok(next.passiveCashflowDelta > 0);
+  assert.equal(next.capital, 3000 - next.nodeCostSpent + next.passiveCashflowDelta);
+  assert.ok(next.energyStored < 50 && next.energyStored > 0, 'grid draw nets against storage');
+  assert.equal(next.gridStatus, 'OPERATIONAL');
+});
+
+// ---------------------------------------------------------------------------
+// Laffer Curve / Capital Flight rule
+// ---------------------------------------------------------------------------
+
+test('capital flight: heavy levies degrade and expel high-tier nodes', () => {
+  const s = createInitialState();
+  s.policies.redistributionRate = 0.25;
+  s.parcels.push({
+    id: 'p1',
+    lat: 0,
+    lon: 0,
+    elevation: 100,
+    owner: 'player',
+    integrity: 100,
+    nodes: [{ id: 'n1', type: 'wind', tier: 2, efficiency: 0.3 }],
+  });
+
+  const next = stepSimulationTick(s);
+  const nodes = next.parcels[0].nodes;
+  assert.ok(
+    nodes.every((n) => n.id !== 'n1'),
+    'a tier-2 node dragged below 0.2 efficiency must migrate away'
+  );
+  assert.ok(
+    next.npcBubbles.some((b) => /exodus|makerspace/i.test(b)),
+    'citizens should react to the makerspace exodus'
+  );
+});
+
+test('capital flight: levy threshold of 0.18 leaves high-tier nodes untouched', () => {
+  const s = createInitialState();
+  s.policies.redistributionRate = 0.18;
+  s.parcels.push({
+    id: 'p1',
+    lat: 0,
+    lon: 0,
+    elevation: 100,
+    owner: 'player',
+    integrity: 100,
+    nodes: [{ id: 'n1', type: 'wind', tier: 2, efficiency: 0.25 }],
+  });
+  const next = stepSimulationTick(s);
+  assert.equal(next.parcels[0].nodes[0].id, 'n1');
+  assert.equal(next.parcels[0].nodes[0].efficiency, 0.25);
+});
+
+test('capital flight: marginal levy erodes tier-2 efficiency each tick', () => {
+  const s = createInitialState();
+  s.policies.redistributionRate = 0.2;
+  s.parcels.push({
+    id: 'p1',
+    lat: 0,
+    lon: 0,
+    elevation: 100,
+    owner: 'player',
+    integrity: 100,
+    nodes: [{ id: 'n1', type: 'wind', tier: 2, efficiency: 0.5 }],
+  });
+  const next = stepSimulationTick(s);
+  const node = next.parcels[0].nodes.find((n) => n.id === 'n1');
+  assert.ok(node, 'node at 0.45 efficiency should survive this tick');
+  assert.equal(round(node.efficiency), round(0.5 - (0.2 - 0.18) * 2.5));
+});
+
+// ---------------------------------------------------------------------------
+// Reactive NPC bubbles
+// ---------------------------------------------------------------------------
+
+test('npc bubbles: permit bureaucracy dominates the citizen chatter', () => {
+  const s = createInitialState();
+  s.policies.permitStrictness = 0.6;
+  const next = stepSimulationTick(s);
+  assert.equal(next.permitDelaySeconds, 180);
+  assert.ok(
+    next.npcBubbles.some((b) => /permit/i.test(b)),
+    'expected solarpunk permit-delay chatter'
+  );
+  assert.ok(!next.npcBubbles.some((b) => /brownout/i.test(b)));
+});
+
+test('npc bubbles: brownouts dominate the citizen chatter', () => {
+  const s = createInitialState();
+  s.policies.priceCapStrictness = 0.8;
+  s.parcels.push({
+    id: 'p1',
+    lat: 0,
+    lon: 0,
+    elevation: 100,
+    owner: 'player',
+    integrity: 100,
+    nodes: [{ id: 'n1', type: 'solar', tier: 1, efficiency: 1.0 }],
+  });
+  const next = stepSimulationTick(s);
+  assert.ok(next.npcBubbles.some((b) => /brownout/i.test(b)));
+});
+
+test('npc bubbles: open markets spark surplus-boom chatter', () => {
+  const s = createInitialState();
+  s.parcels.push({
+    id: 'p1',
+    lat: 0,
+    lon: 0,
+    elevation: 100,
+    owner: 'player',
+    integrity: 100,
+    nodes: [{ id: 'n1', type: 'solar', tier: 1, efficiency: 0.95 }],
+  });
+  const next = stepSimulationTick(s);
+  assert.ok(
+    next.npcBubbles.some((b) => /surplus|boom/i.test(b)),
+    'expected solarpunk surplus-boom chatter under open markets'
+  );
+  assert.ok(!next.npcBubbles.some((b) => /permit|brownout|exodus/i.test(b)));
+});
+
+// ---------------------------------------------------------------------------
+// Incubator tier progression
+// ---------------------------------------------------------------------------
+
+test('incubator tier progresses at the netWorth thresholds', () => {
+  const probes = [
+    [0, 1],
+    [499, 1],
+    [500, 1],
+    [1499, 1],
+    [1500, 2],
+    [3999, 2],
+    [4000, 3],
+    [9999, 3],
+    [10000, 4],
+    [24999, 4],
+    [25000, 5],
+    [999999, 5],
+  ];
+  for (const [netWorth, expectedTier] of probes) {
+    const s = createInitialState();
+    s.netWorth = netWorth;
+    const next = stepSimulationTick(s);
+    assert.equal(
+      next.avatar.incubatorTier,
+      expectedTier,
+      `netWorth ${netWorth} should map to incubator tier ${expectedTier}`
+    );
+    assert.ok(next.avatar.incubatorTier >= 1 && next.avatar.incubatorTier <= 5);
+  }
+});

@@ -198,3 +198,168 @@ test('the console re-harnesses chart layer gauntlets on every style load', async
   );
   assert.ok(body.includes('sanitizeStyleFilter(layer.filter)'), 'layer gauntlets should be shielded');
 });
+
+// --- overlay egress: always return cleanly to the Radar Map ----------------------------
+
+function stageBlock(body, selector) {
+  const start = body.indexOf(`${selector} {`);
+  assert.notEqual(start, -1, `the ${selector} rule should be chartered`);
+  const end = body.indexOf('}', start);
+  return body.slice(start, end === -1 ? body.length : end);
+}
+
+test('every domain stage rigs an explicit Return to Radar Map egress hatch', async () => {
+  const { body } = await probeFeed('/index.html');
+
+  const incubatorBay = /<section id="incubator-container"[\s\S]*?<\/section>/.exec(body);
+  assert.ok(incubatorBay, 'the 3D incubator bay should be rigged');
+  assert.match(
+    incubatorBay[0],
+    /<button[^>]*type="button"[^>]*id="btn-exit-incubator"[^>]*>\s*Return to Radar Map\s*<\/button>/,
+    'the incubator bay should carry a #btn-exit-incubator egress hatch'
+  );
+
+  const arLens = /<div id="ar-overlay"[\s\S]*?<\/div>/.exec(body);
+  assert.ok(arLens, 'the AR scanner overlay should be rigged');
+  assert.match(
+    arLens[0],
+    /<button[^>]*type="button"[^>]*id="btn-exit-ar"[^>]*>\s*Return to Radar Map\s*<\/button>/,
+    'the AR scanner overlay should carry a #btn-exit-ar egress hatch'
+  );
+});
+
+test('the canopy stacks the mode switcher above the domain stages and clears the iPad safe-area', async () => {
+  const { body } = await probeFeed('/styles.css');
+
+  const switcher = stageBlock(body, '.mode-switcher');
+  const stage = stageBlock(body, '.domain-stage');
+  const switcherZ = Number(/z-index:\s*(\d+)/.exec(switcher)?.[1]);
+  const stageZ = Number(/z-index:\s*(\d+)/.exec(stage)?.[1]);
+  assert.ok(
+    Number.isFinite(switcherZ) && Number.isFinite(stageZ) && switcherZ > stageZ,
+    'the mode switcher must stack above the domain stages so egress stays reachable'
+  );
+  assert.match(stage, /100dvh/, 'the domain stages should size to the dynamic viewport (100dvh)');
+  assert.ok(
+    body.includes('calc(1rem + env(safe-area-inset-top))'),
+    'top controls should clear the iPad Safari safe-area with calc(1rem + env(safe-area-inset-top))'
+  );
+});
+
+function forgeBenchElement(id, { mode } = {}) {
+  const listeners = {};
+  const classLedger = new Set();
+  return {
+    id,
+    hidden: false,
+    textContent: '',
+    dataset: mode ? { mode } : {},
+    classList: {
+      add: (name) => classLedger.add(name),
+      remove: (name) => classLedger.delete(name),
+      contains: (name) => classLedger.has(name),
+      toggle: (name, force) => {
+        const should = force === undefined ? !classLedger.has(name) : Boolean(force);
+        if (should) classLedger.add(name);
+        else classLedger.delete(name);
+        return should;
+      },
+    },
+    addEventListener: (type, handler) => {
+      (listeners[type] ??= []).push(handler);
+    },
+    fire: (type, event = {}) => {
+      for (const handler of listeners[type] ?? []) handler(event);
+    },
+  };
+}
+
+function forgeBenchConsole() {
+  const benchElements = {
+    'mode-switcher': forgeBenchElement('mode-switcher'),
+    'incubator-container': forgeBenchElement('incubator-container'),
+    'ar-overlay': forgeBenchElement('ar-overlay'),
+    'ar-video': forgeBenchElement('ar-video'),
+    'ar-canvas': forgeBenchElement('ar-canvas'),
+    'ar-hint': forgeBenchElement('ar-hint'),
+    'btn-exit-incubator': forgeBenchElement('btn-exit-incubator'),
+    'btn-exit-ar': forgeBenchElement('btn-exit-ar'),
+  };
+  const modeButtons = {};
+  for (const mode of ['map', 'district', 'incubator', 'ar']) {
+    modeButtons[mode] = forgeBenchElement(`mode-btn-${mode}`, { mode });
+  }
+  modeButtons.map.classList.add('is-active');
+  return {
+    body: { dataset: { mode: 'map' } },
+    getElementById: (id) => benchElements[id] ?? null,
+    querySelectorAll: (selector) =>
+      selector === '.mode-btn[data-mode]' ? Object.values(modeButtons) : [],
+    elements: benchElements,
+    modeButtons,
+  };
+}
+
+test('the egress hatch (and Escape) tears the overlay rig down and returns the steward to the Radar Map', async () => {
+  const hadAddEventListener = 'addEventListener' in globalThis;
+  const previousAddEventListener = globalThis.addEventListener;
+  const keydownHandlers = [];
+  globalThis.addEventListener = (type, handler) => {
+    if (type === 'keydown') keydownHandlers.push(handler);
+  };
+
+  const benchConsole = forgeBenchConsole();
+  let mapResized = false;
+  let disposedIncubator = 0;
+  let stoppedScanner = 0;
+  const benchDeps = {
+    doc: () => benchConsole,
+    mapRef: () => ({ resize: () => (mapResized = true), easeTo: () => {} }),
+    mountIncubator: () => ({ dispose: () => (disposedIncubator += 1) }),
+    startScanner: () => ({ stop: () => (stoppedScanner += 1) }),
+  };
+
+  try {
+    const consoleController = await import('../src/app.js');
+    assert.equal(typeof consoleController.attachDomainSwitcher, 'function', 'the console should expose attachDomainSwitcher');
+    consoleController.attachDomainSwitcher(benchDeps);
+
+    // the steward steps into the 3D incubator, then reaches for the egress hatch
+    benchConsole.modeButtons.incubator.fire('click');
+    assert.equal(benchConsole.body.dataset.mode, 'incubator', 'the incubator stage should have opened');
+    assert.equal(benchConsole.elements['incubator-container'].hidden, false, 'the incubator bay should be visible');
+
+    benchConsole.elements['btn-exit-incubator'].fire('click');
+    assert.equal(benchConsole.body.dataset.mode, 'map', 'the egress hatch should drop the steward back to the Radar Map');
+    assert.equal(benchConsole.elements['incubator-container'].hidden, true, 'the incubator bay should be hidden on egress');
+    assert.equal(benchConsole.elements['ar-overlay'].hidden, true, 'the AR lens should stay hidden on egress');
+    assert.equal(disposedIncubator, 1, 'the WebGL incubator rig should be dismantled on egress');
+    assert.equal(mapResized, true, 'the survey chart should be resized after the overlay clears');
+    assert.equal(benchConsole.modeButtons.map.classList.contains('is-active'), true, 'the Radar Map selector should be re-lit');
+    assert.equal(benchConsole.modeButtons.incubator.classList.contains('is-active'), false, 'the incubator selector should dim');
+
+    // the steward steps into the AR scanner, then taps Escape to escape the lens
+    benchConsole.modeButtons.ar.fire('click');
+    assert.equal(benchConsole.body.dataset.mode, 'ar', 'the AR lens should have opened');
+    assert.equal(benchConsole.elements['ar-overlay'].hidden, false, 'the AR lens should be visible');
+
+    for (const handler of keydownHandlers) handler({ key: 'Escape' });
+    assert.equal(benchConsole.body.dataset.mode, 'map', 'Escape should return the steward to the Radar Map');
+    assert.equal(benchConsole.elements['ar-overlay'].hidden, true, 'the AR lens should be hidden on Escape');
+    assert.equal(stoppedScanner, 1, 'the camera lens should be shuttered on Escape');
+  } finally {
+    if (hadAddEventListener) globalThis.addEventListener = previousAddEventListener;
+    else delete globalThis.addEventListener;
+  }
+});
+
+test('the commons controller routes egress through setDomainMode wired to the hatch and Escape', async () => {
+  const { body } = await probeFeed('/src/app.js');
+  assert.match(body, /function setDomainMode\(/, 'the console should extract a setDomainMode helper');
+  assert.ok(body.includes('attachDomainSwitcher'), 'the console should wire the switcher through attachDomainSwitcher');
+  assert.ok(body.includes("getElementById('btn-exit-incubator')"), 'the incubator egress hatch should be wired');
+  assert.ok(body.includes("getElementById('btn-exit-ar')"), 'the AR egress hatch should be wired');
+  assert.match(body, /addEventListener\(['"]keydown['"]/, 'the console should ride a keydown listener');
+  assert.ok(body.includes("'Escape'") || body.includes('"Escape"'), 'Escape should be the egress key');
+  assert.match(body, /\.resize\?\.\(\)/, 'exiting an overlay should call map.resize()');
+});

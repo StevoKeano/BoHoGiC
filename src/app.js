@@ -148,7 +148,6 @@ function forgeStewardBadge() {
 const playerId = forgeStewardBadge();
 
 const synth = createAudioSynth();
-globalThis.addEventListener('pointerdown', () => synth.unlock(), { once: true });
 
 // post the canopy courier so the commons console stays serviceable off-grid
 globalThis.navigator?.serviceWorker?.register?.('./sw.js');
@@ -306,7 +305,9 @@ function wakeTheCommons() {
   setInterval(fetchWeatherFeed, WEATHER_RECHECK_MS);
 }
 
-if (!map) wakeTheCommons(); // chart CDN dark — the steward console runs HUD-only
+// the DOM wiring and HUD-only heartbeat boot are deferred into
+// rigCommonsConsole() so the commons console only wakes aboard a real browser
+// (the survey bench imports this module inert)
 
 function raiseDistrictBuildings() {
   // lift the district's building ledger so the evening canopy casts grid shadows;
@@ -381,17 +382,6 @@ function onStewardMoved() {
   if (sectorKey !== lastSectorKey) runSectorSurvey();
   renderRings();
   map?.triggerRepaint();
-}
-
-document.getElementById('btn-dev-walk').addEventListener('click', () => {
-  const pad = document.getElementById('dev-dpad');
-  const toggle = document.getElementById('btn-dev-walk');
-  pad.hidden = !pad.hidden;
-  toggle.setAttribute('aria-expanded', String(!pad.hidden));
-});
-
-for (const padBtn of document.querySelectorAll('#dev-dpad .dpad-btn')) {
-  padBtn.addEventListener('click', () => nudgeSteward(padBtn.dataset.nudge));
 }
 
 if (map) {
@@ -525,24 +515,6 @@ function raiseStructure(blueprintKey, berth) {
   saveLedger(state);
 }
 
-for (const buildBtn of document.querySelectorAll('#build-tray .build-btn[data-blueprint]')) {
-  buildBtn.addEventListener('click', () => {
-    if (activeBlueprint === buildBtn.dataset.blueprint) {
-      activeBlueprint = null;
-      buildBtn.classList.remove('is-selected');
-    } else {
-      document.querySelectorAll('#build-tray .build-btn').forEach((b) => b.classList.remove('is-selected'));
-      activeBlueprint = buildBtn.dataset.blueprint;
-      buildBtn.classList.add('is-selected');
-    }
-  });
-}
-
-document.getElementById('btn-stake-parcel').addEventListener('click', () => {
-  stakeArmed = !stakeArmed;
-  document.getElementById('btn-stake-parcel').classList.toggle('is-selected', stakeArmed);
-});
-
 // --- map rendering ---------------------------------------------------------------------------------
 
 function renderRings() {
@@ -639,28 +611,7 @@ function soundingTheSignals(previous, next) {
 }
 
 // --- commons compact (policy drawer) ---------------------------------------------------------------------
-
-const drawer = document.getElementById('policy-drawer');
-document.getElementById('btn-policy-toggle').addEventListener('click', () => {
-  drawer.classList.toggle('is-collapsed');
-  const expanded = !drawer.classList.contains('is-collapsed');
-  document.getElementById('btn-policy-toggle').setAttribute('aria-expanded', String(expanded));
-});
-
-document.getElementById('slider-price-cap').addEventListener('input', (event) => {
-  state.policies.priceCapStrictness = Number(event.target.value) / 100;
-  renderPolicyReadouts();
-});
-
-document.getElementById('slider-permit').addEventListener('input', (event) => {
-  state.policies.permitStrictness = Number(event.target.value) / 100;
-  renderPolicyReadouts();
-});
-
-document.getElementById('slider-redistribution').addEventListener('input', (event) => {
-  state.policies.redistributionRate = Number(event.target.value) / 100;
-  renderPolicyReadouts();
-});
+// the drawer toggle and policy sliders are harnessed in rigCommonsConsole()
 
 function renderPolicyReadouts() {
   const efficiency = computeMarketEfficiency(state.policies);
@@ -681,11 +632,13 @@ function renderPolicyReadouts() {
 // --- incubator bay ---------------------------------------------------------------------------------------
 
 function renderIncubatorLadder() {
-  const ladder = document.getElementById('incubator-ladder');
+  const doc = globalThis.document;
+  if (!doc) return;
+  const ladder = doc.getElementById('incubator-ladder');
   if (!ladder) return;
   ladder.textContent = '';
   INCUBATOR_THRESHOLDS.forEach((threshold, index) => {
-    const rung = document.createElement('li');
+    const rung = doc.createElement('li');
     rung.className = 'incubator-rung';
     const tier = index + 1;
     if (tier === state.avatar.incubatorTier) rung.classList.add('is-current');
@@ -693,51 +646,17 @@ function renderIncubatorLadder() {
     ladder.appendChild(rung);
   });
   const nextThreshold = INCUBATOR_THRESHOLDS[state.avatar.incubatorTier];
-  document.getElementById('incubator-next-hint').textContent = nextThreshold
+  doc.getElementById('incubator-next-hint').textContent = nextThreshold
     ? `next charter tier at ${currency(nextThreshold)} net worth`
     : 'grand charter tier reached — the commons hums at full tilt';
 }
 
 // --- AR scanner ---------------------------------------------------------------------------------------------
 
-const modeButtons = document.querySelectorAll('.mode-btn[data-mode]');
-for (const button of modeButtons) {
-  button.addEventListener('click', async () => {
-    const mode = button.dataset.mode;
-    document.body.dataset.mode = mode;
-    for (const other of modeButtons) other.classList.toggle('is-active', other === button);
-    document.getElementById('incubator-container').hidden = mode !== 'incubator';
-    const arOverlay = document.getElementById('ar-overlay');
-    arOverlay.hidden = mode !== 'ar';
-    if (mode === 'map') map?.easeTo({ pitch: 60, zoom: 16.5, duration: 700 });
-    if (mode === 'district') map?.easeTo({ pitch: 0, zoom: 15, duration: 700 });
-
-    if (mode !== 'incubator') {
-      incubatorHandle?.dispose?.();
-      incubatorHandle = null;
-    } else if (!incubatorHandle) {
-      incubatorHandle = await mountIncubatorScene(
-        document.getElementById('incubator-container'),
-        () => state
-      );
-    }
-
-    if (mode !== 'ar') {
-      scannerHandle?.stop?.();
-      scannerHandle = null;
-    } else if (!scannerHandle) {
-      document.getElementById('ar-hint').textContent =
-        'tap the lens to bank a crystallized harvest node into the commons vault';
-      scannerHandle = await startARScanner(
-        document.getElementById('ar-video'),
-        document.getElementById('ar-canvas'),
-        bankHarvestNode
-      );
-    }
-
-    renderIncubatorLadder();
-  });
-}
+// the domain mode switcher, egress hatches, and the Escape key all funnel
+// through setDomainMode() / attachDomainSwitcher() near the foot of this file,
+// so every exit tears the WebGL + camera rig down the same way and lands the
+// steward back on the Radar Map.
 
 // --- AR scanner ---------------------------------------------------------------------------------------------
 
@@ -751,3 +670,157 @@ function bankHarvestNode() {
   saveLedger(state);
   renderAll();
 }
+
+// --- domain egress: one switch that always lands on the Radar Map -------------------------
+
+// the commons console only wakes its DOM wiring aboard a real browser — the
+// survey bench imports this module inert, so the switcher must probe for a
+// live console before it touches a single node
+function hasCommonsConsole() {
+  return (
+    typeof globalThis.document !== 'undefined' &&
+    typeof globalThis.document.getElementById === 'function' &&
+    Boolean(globalThis.document.getElementById('mode-switcher'))
+  );
+}
+
+// the field kit the switcher leans on is injectable so the operations bunker can
+// rehearse egress with a benched chart and a dummy lens instead of real hardware
+const DOMAIN_DEPS = {
+  doc: () => globalThis.document,
+  mapRef: () => map,
+  mountIncubator: mountIncubatorScene,
+  startScanner: startARScanner,
+};
+
+// the single gate between domains — mode selectors, both egress hatches, and the
+// Escape key all funnel through here so every exit dismantles the WebGL/camera
+// rig identically, re-lights the Radar Map selector, and resizes the chart
+export function setDomainMode(mode, deps = DOMAIN_DEPS) {
+  const doc = deps.doc();
+  if (!doc) return;
+  const surveyChart = deps.mapRef();
+
+  doc.body.dataset.mode = mode;
+  const incubatorContainer = doc.getElementById('incubator-container');
+  const arOverlay = doc.getElementById('ar-overlay');
+  if (incubatorContainer) incubatorContainer.hidden = mode !== 'incubator';
+  if (arOverlay) arOverlay.hidden = mode !== 'ar';
+
+  for (const button of doc.querySelectorAll('.mode-btn[data-mode]')) {
+    button.classList.toggle('is-active', button.dataset.mode === mode);
+  }
+
+  if (mode === 'map') surveyChart?.easeTo?.({ pitch: 60, zoom: 16.5, duration: 700 });
+  if (mode === 'district') surveyChart?.easeTo?.({ pitch: 0, zoom: 15, duration: 700 });
+
+  if (mode !== 'incubator') {
+    incubatorHandle?.dispose?.();
+    incubatorHandle = null;
+  } else if (!incubatorHandle) {
+    incubatorHandle = deps.mountIncubator(incubatorContainer, () => state);
+  }
+
+  if (mode !== 'ar') {
+    scannerHandle?.stop?.();
+    scannerHandle = null;
+  } else if (!scannerHandle) {
+    const hint = doc.getElementById('ar-hint');
+    if (hint) {
+      hint.textContent = 'tap the lens to bank a crystallized harvest node into the commons vault';
+    }
+    scannerHandle = deps.startScanner(
+      doc.getElementById('ar-video'),
+      doc.getElementById('ar-canvas'),
+      bankHarvestNode
+    );
+  }
+
+  if (mode === 'map') surveyChart?.resize?.();
+  if (globalThis.document) renderIncubatorLadder();
+}
+
+// harness the mode switcher, both Return-to-Radar-Map hatches, and the Escape
+// key onto setDomainMode so egress stays reachable on desktop and iPad Safari
+export function attachDomainSwitcher(deps = DOMAIN_DEPS) {
+  const doc = deps.doc();
+  if (!doc) return;
+
+  for (const button of doc.querySelectorAll('.mode-btn[data-mode]')) {
+    button.addEventListener('click', () => setDomainMode(button.dataset.mode, deps));
+  }
+
+  doc.getElementById('btn-exit-incubator')?.addEventListener('click', () => setDomainMode('map', deps));
+  doc.getElementById('btn-exit-ar')?.addEventListener('click', () => setDomainMode('map', deps));
+
+  globalThis.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    const currentMode = doc.body?.dataset?.mode;
+    if (currentMode === 'incubator' || currentMode === 'ar') setDomainMode('map', deps);
+  });
+}
+
+// the steward's field rig: every HUD control, tray, and drawer harnessed once a
+// live console is aboard. Kept out of the module top level so the survey bench
+// can import the controller without tripping over absent DOM hardware.
+function rigCommonsConsole() {
+  globalThis.addEventListener('pointerdown', () => synth.unlock(), { once: true });
+
+  document.getElementById('btn-dev-walk').addEventListener('click', () => {
+    const pad = document.getElementById('dev-dpad');
+    const toggle = document.getElementById('btn-dev-walk');
+    pad.hidden = !pad.hidden;
+    toggle.setAttribute('aria-expanded', String(!pad.hidden));
+  });
+
+  for (const padBtn of document.querySelectorAll('#dev-dpad .dpad-btn')) {
+    padBtn.addEventListener('click', () => nudgeSteward(padBtn.dataset.nudge));
+  }
+
+  for (const buildBtn of document.querySelectorAll('#build-tray .build-btn[data-blueprint]')) {
+    buildBtn.addEventListener('click', () => {
+      if (activeBlueprint === buildBtn.dataset.blueprint) {
+        activeBlueprint = null;
+        buildBtn.classList.remove('is-selected');
+      } else {
+        document.querySelectorAll('#build-tray .build-btn').forEach((b) => b.classList.remove('is-selected'));
+        activeBlueprint = buildBtn.dataset.blueprint;
+        buildBtn.classList.add('is-selected');
+      }
+    });
+  }
+
+  document.getElementById('btn-stake-parcel').addEventListener('click', () => {
+    stakeArmed = !stakeArmed;
+    document.getElementById('btn-stake-parcel').classList.toggle('is-selected', stakeArmed);
+  });
+
+  const drawer = document.getElementById('policy-drawer');
+  document.getElementById('btn-policy-toggle').addEventListener('click', () => {
+    drawer.classList.toggle('is-collapsed');
+    const expanded = !drawer.classList.contains('is-collapsed');
+    document.getElementById('btn-policy-toggle').setAttribute('aria-expanded', String(expanded));
+  });
+
+  document.getElementById('slider-price-cap').addEventListener('input', (event) => {
+    state.policies.priceCapStrictness = Number(event.target.value) / 100;
+    renderPolicyReadouts();
+  });
+
+  document.getElementById('slider-permit').addEventListener('input', (event) => {
+    state.policies.permitStrictness = Number(event.target.value) / 100;
+    renderPolicyReadouts();
+  });
+
+  document.getElementById('slider-redistribution').addEventListener('input', (event) => {
+    state.policies.redistributionRate = Number(event.target.value) / 100;
+    renderPolicyReadouts();
+  });
+
+  attachDomainSwitcher();
+
+  // chart CDN dark — wake the HUD-only heartbeat only once a real console is aboard
+  if (!map) wakeTheCommons();
+}
+
+if (hasCommonsConsole()) rigCommonsConsole();

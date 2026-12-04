@@ -76,6 +76,7 @@
 
   <!-- 3D incubator bay -->
   <section id="incubator-container" class="domain-stage" hidden aria-label="Incubator tier ladder">
+    <button type="button" class="hud-btn domain-exit-btn" id="btn-exit-incubator">Return to Radar Map</button>
     <h2>Maker Incubator</h2>
     <ol id="incubator-ladder" class="incubator-ladder"></ol>
     <p id="incubator-next-hint" class="incubator-hint"></p>
@@ -83,6 +84,7 @@
 
   <!-- AR scanner overlay -->
   <div id="ar-overlay" class="domain-stage" hidden aria-label="Augmented reality scanner">
+    <button type="button" class="hud-btn domain-exit-btn" id="btn-exit-ar">Return to Radar Map</button>
     <video id="ar-video" autoplay playsinline muted></video>
     <canvas id="ar-canvas"></canvas>
     <p id="ar-hint" class="ar-hint">sweep the lens across your roofline to ghost nearby harvest stock</p>

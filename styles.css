@@ -104,7 +104,9 @@ html, body {
   bottom: max(12px, env(safe-area-inset-bottom));
   left: 50%;
   transform: translateX(-50%);
-  z-index: 30;
+  /* stacked above every .domain-stage (z-index 35) so the mode selectors and
+     egress stays reachable while an overlay is open on iPad Safari */
+  z-index: 60;
   display: flex;
   gap: 4px;
   padding: 6px;
@@ -307,13 +309,26 @@ html, body {
   position: fixed;
   inset: 0;
   z-index: 35;
+  height: 100dvh;
+  min-height: 100dvh;
   background: color-mix(in srgb, var(--bg-forest) 82%, transparent);
   backdrop-filter: blur(6px);
-  padding: 24px 18px 110px;
+  padding: calc(1rem + env(safe-area-inset-top)) 18px 110px;
   overflow-y: auto;
 }
 
 .domain-stage[hidden] { display: none; }
+
+/* egress hatch riding inside each domain stage — pinned below the safe-area
+   notch so it never gets clipped by the iPad Safari status bar */
+.domain-exit-btn {
+  position: fixed;
+  top: calc(1rem + env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 36;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.4);
+}
 
 .incubator-ladder { list-style: none; margin: 12px 0; padding: 0; display: grid; gap: 10px; }
 

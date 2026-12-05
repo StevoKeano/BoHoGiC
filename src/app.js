@@ -497,6 +497,9 @@ async function stakeCurrentParcel() {
     lon: quant.lon,
     policy_snapshot: { ...state.policies },
   });
+
+  // a stake is a purse shift the badge relay should hear about immediately
+  void stewardSyncHandle?.syncPurse?.({ urgent: true });
 }
 
 function raiseStructure(blueprintKey, berth) {
@@ -638,6 +641,21 @@ function simulationTick() {
   releaseCitizenChatter();
   renderAll();
   saveLedger(state);
+  // the badge relay files a shifted purse on its 15s throttle, and right away
+  // when the steward just climbed an incubator tier
+  const tierUp = state.avatar.incubatorTier > previous.avatar.incubatorTier;
+  void stewardSyncHandle?.syncPurse?.({ urgent: tierUp });
+  incubatorHandle?.update?.();
+}
+
+// adopt a ledger the steward relay handed back (hydration / badge link): the
+// merged purse becomes the local truth, etched to the vault and re-rendered
+function adoptFiledLedger(merged) {
+  if (!merged) return;
+  state = merged;
+  saveLedger(state);
+  renderAll();
+  renderIncubatorLadder();
   incubatorHandle?.update?.();
 }
 
@@ -1209,6 +1227,21 @@ export function rigCommonsConsole() {
   });
 
   attachDomainSwitcher();
+
+  // the steward badge relay: hatch + drawer + copy/link hatches get their
+  // handlers here, startup hydration pulls the filed ledger, and the heartbeat
+  // / stake paths file the purse back through stewardSyncHandle
+  stewardSyncHandle = attachStewardBadge({
+    getState: () => state,
+    adoptState: adoptFiledLedger,
+    refreshIncubatorProps: () => {
+      renderIncubatorLadder();
+      incubatorHandle?.update?.();
+    },
+    onBadgeLinked: () => renderIncubatorLadder(),
+  });
+
+  void hydrateStewardLedger({ getState: () => state, adoptState: adoptFiledLedger });
 
   // chart CDN dark — wake the HUD-only heartbeat only once a real console is aboard
   if (!map) wakeTheCommons();

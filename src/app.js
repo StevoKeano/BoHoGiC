@@ -457,16 +457,21 @@ function onStewardMoved() {
 }
 
 if (map) {
-  map.on('click', (event) => {
+  map.on('click', async (event) => {
     surveyPosition = { lng: event.lngLat.lng, lat: event.lngLat.lat };
     avatarMarker?.setLngLat(surveyPosition);
-    if (stakeArmed) {
-      stakeArmed = false;
-      stakeCurrentParcel();
-    } else if (activeBlueprint) {
-      raiseStructure(activeBlueprint, surveyPosition);
-    }
-    onStewardMoved();
+
+    const tapped = await handleCommonsFieldTap({
+      berth: surveyPosition,
+      stakeArmed,
+      blueprint: activeBlueprint,
+      onStakeParcel: (berth) => stakeCurrentParcel(berth),
+      onRaiseStructure: (blueprint, berth) => raiseStructure(blueprint, berth),
+      onSurveyMoved: () => onStewardMoved(),
+    });
+
+    stakeArmed = tapped.stakeArmed;
+    globalThis.document?.getElementById('btn-stake-parcel')?.classList?.toggle('is-selected', stakeArmed);
   });
 }
 
@@ -528,14 +533,30 @@ async function fetchWeatherFeed() {
     `${Math.round(sky.temperature_2m ?? 24)}°C · ${sunMark} · sky ${skyShare}% · breeze ${Math.round(weather.wind_speed_10m)} km/h`;
 }
 
-async function stakeCurrentParcel() {
-  const sectorKey = getSectorKey(surveyPosition.lat, surveyPosition.lng);
-  if (state.parcels.some((parcel) => parcel.id === sectorKey && isStewardParcelOwner(parcel))) return;
-  if (state.capital < STAKE_COST) return;
-  const elevation = await fetchParcelElevation(surveyPosition.lat, surveyPosition.lng);
-  state.capital -= STAKE_COST;
+export async function stakeCurrentParcel(berth = surveyPosition, deps = {}) {
+  const stewardState = deps.stewardState ?? state;
+  const stewardId = deps.stewardId ?? stewardBadgeId;
+  const doc = deps.doc ?? globalThis.document;
+  const workshop = deps.audioWorkshop ?? synth;
+  const readElevation = deps.fetchElevation ?? fetchParcelElevation;
+  const fileClaim = deps.fileClaim ?? postParcelClaim;
+  const syncPurse = deps.syncPurse ?? ((options) => stewardSyncHandle?.syncPurse?.(options));
+
+  const lat = Number(berth?.lat);
+  const lon = Number(berth?.lng ?? berth?.lon);
+  const sectorKey = getSectorKey(lat, lon);
+  if (Number.isFinite(lat) && Number.isFinite(lon)) {
+    if ((stewardState.parcels ?? []).some((parcel) => parcel.id === sectorKey && isStewardParcelOwner(parcel, stewardId))) {
+      return null;
+    }
+  }
+  if ((stewardState.capital ?? 0) < STAKE_COST) return null;
+
+  const elevation = await readElevation(lat, lon);
+  stewardState.capital -= STAKE_COST;
   const quant = parseSectorKey(sectorKey);
-  state.parcels.push({
+  stewardState.parcels = stewardState.parcels ?? [];
+  stewardState.parcels.push({
     id: sectorKey,
     lat: quant.lat,
     lon: quant.lon,
@@ -544,23 +565,49 @@ async function stakeCurrentParcel() {
     integrity: 60,
     nodes: [],
   });
-  synth.playDividend();
-  saveLedger(state);
-  renderAll();
+
+  workshop.playDividend();
+  saveLedger(stewardState);
+  renderAll({ doc, stewardState, stewardId });
 
   // file the claim deed with the edge commons ledger in the background —
   // local stewardship never waits on the wire
-  postParcelClaim({
+  void fileClaim({
     sector_id: sectorKey,
     parcel_id: sectorKey,
-    player_id: stewardBadgeId,
+    player_id: stewardId,
     lat: quant.lat,
     lon: quant.lon,
-    policy_snapshot: { ...state.policies },
+    policy_snapshot: { ...(stewardState.policies ?? {}) },
   });
 
   // a stake is a purse shift the badge relay should hear about immediately
-  void stewardSyncHandle?.syncPurse?.({ urgent: true });
+  void syncPurse({ urgent: true });
+  return stewardState.parcels.at(-1);
+}
+
+export async function handleCommonsFieldTap({
+  berth,
+  stakeArmed = false,
+  blueprint = null,
+  onStakeParcel,
+  onRaiseStructure,
+  onSurveyMoved,
+} = {}) {
+  if (stakeArmed && typeof onStakeParcel === 'function') {
+    await onStakeParcel(berth);
+  }
+  if (blueprint && typeof onRaiseStructure === 'function') {
+    await onRaiseStructure(blueprint, berth);
+  }
+  if (typeof onSurveyMoved === 'function') {
+    await onSurveyMoved(berth);
+  }
+
+  return {
+    stakeArmed: false,
+    blueprint: blueprint ?? null,
+  };
 }
 
 export function raiseStructure(blueprintKey, berth, deps = {}) {
@@ -573,7 +620,8 @@ export function raiseStructure(blueprintKey, berth, deps = {}) {
   const surveyChart = deps.map ?? map;
   const workshop = deps.audioWorkshop ?? synth;
 
-  const sectorKey = getSectorKey(berth.lat, berth.lon);
+  const lon = berth?.lng ?? berth?.lon;
+  const sectorKey = getSectorKey(berth?.lat, lon);
   const parcel = (stewardState.parcels ?? []).find(
     (candidate) => candidate.id === sectorKey && isStewardParcelOwner(candidate, stewardId)
   );
@@ -602,7 +650,7 @@ export function raiseStructure(blueprintKey, berth, deps = {}) {
     census.features.push({
       type: 'Feature',
       properties: { kind: blueprint.kind, heightM: blueprint.heightM },
-      geometry: circlePolygon(berth.lng, berth.lat, 6, 12),
+      geometry: circlePolygon(lon, berth.lat, 6, 12),
     });
     source.setData(census);
   }

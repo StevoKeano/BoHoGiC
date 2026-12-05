@@ -1157,3 +1157,86 @@ test('raising a battery bank grows steward storage and repaints the HUD in the s
     'the HUD should count the battery immediately after construction'
   );
 });
+
+test('battery raising accepts the map click lng alias, not just the survey lon alias', async () => {
+  const app = await import('../src/app.js');
+  const { getSectorKey } = await import('../src/api-client.js');
+
+  const berth = { lat: 30.355, lng: -97.975 };
+  const parcelId = getSectorKey(berth.lat, berth.lng);
+  const doc = forgeHudConsole();
+  const stewardState = {
+    capital: 1000,
+    netWorth: 1000,
+    energyStored: 0,
+    energyCapacity: 200,
+    gridStatus: 'OPERATIONAL',
+    policies: { priceCapStrictness: 0, permitStrictness: 0, redistributionRate: 0 },
+    avatar: { incubatorTier: 1 },
+    parcels: [{ id: parcelId, owner: 'player', nodes: [] }],
+  };
+
+  app.raiseStructure('battery-bank', berth, {
+    doc,
+    map: null,
+    stewardId: 'player',
+    stewardState,
+    audioWorkshop: { playHarvest() {} },
+  });
+
+  assert.equal(stewardState.parcels[0].nodes.length, 1, 'the map click lng berth should find the same parcel');
+  assert.equal(stewardState.energyCapacity, 300, 'the battery bank should still grow the local energy vault');
+});
+
+test('staking and arming Battery Bank raises the bank from one field tap', async () => {
+  const app = await import('../src/app.js');
+  const { getSectorKey } = await import('../src/api-client.js');
+  assert.equal(typeof app.handleCommonsFieldTap, 'function', 'the console should expose one field tap for stake and build hatches');
+
+  const berth = { lat: 30.355, lng: -97.975 };
+  const parcelId = getSectorKey(berth.lat, berth.lng);
+  const doc = forgeHudConsole();
+  const stewardState = {
+    capital: 2000,
+    netWorth: 2000,
+    energyStored: 0,
+    energyCapacity: 200,
+    gridStatus: 'OPERATIONAL',
+    policies: { priceCapStrictness: 0, permitStrictness: 0, redistributionRate: 0 },
+    avatar: { incubatorTier: 1 },
+    parcels: [],
+  };
+  const actions = [];
+
+  const result = await app.handleCommonsFieldTap({
+    berth,
+    stakeArmed: true,
+    blueprint: 'battery-bank',
+    onStakeParcel: async () => {
+      actions.push('stake');
+      stewardState.capital -= 150;
+      stewardState.parcels.push({ id: parcelId, owner: 'player', nodes: [] });
+    },
+    onRaiseStructure: (blueprint, targetBerth) => {
+      actions.push('raise');
+      app.raiseStructure(blueprint, targetBerth, {
+        doc,
+        map: null,
+        stewardId: 'player',
+        stewardState,
+        audioWorkshop: { playHarvest() {} },
+      });
+    },
+    onSurveyMoved: () => actions.push('move'),
+  });
+
+  assert.deepEqual(actions, ['stake', 'raise', 'move'], 'the stake should file before the battery bank is raised');
+  assert.equal(result.stakeArmed, false, 'the field tap should consume only the stake arm');
+  assert.equal(stewardState.energyCapacity, 300, 'one combined tap should raise battery capacity immediately');
+  assert.equal(stewardState.parcels[0].nodes.length, 1, 'one combined tap should leave a battery node on the parcel');
+  assert.match(
+    doc.elements['hud-staked-assets'].textContent,
+    /1 parcel · 1 battery · 100 kWh storage/,
+    'the HUD should show the battery after the combined field tap'
+  );
+});

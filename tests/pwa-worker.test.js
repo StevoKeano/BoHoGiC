@@ -51,8 +51,8 @@ test('sw.js declares a versioned cache and pre-carries the full shell cargo', ()
   assert.ok(cacheNameMatch, 'sw.js should define CACHE_NAME as "bohogic-shell-vN"');
   assert.equal(
     cacheNameMatch[1],
-    'bohogic-shell-v11',
-    'the staked assets milestone must charter bohogic-shell-v11 so Safari drops the pre-badge shell cargo'
+    'bohogic-shell-v12',
+    'the combined stake-and-build milestone must charter bohogic-shell-v12 so Safari drops the old shell cargo'
   );
   for (const cargo of SHELL_CARGO) {
     assert.ok(courierSource.includes(cargo), `shell cargo ${cargo} missing from sw.js`);

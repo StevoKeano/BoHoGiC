@@ -52,6 +52,10 @@ async function probeFeed(path) {
 
 const REQUIRED_INSTRUMENT_IDS = [
   'map',
+  'hud-energy',
+  'hud-grid-status',
+  'hud-staked-assets',
+  'hud-weather',
   'hud-networth',
   'hud-cashflow',
   'hud-energy',

@@ -61,7 +61,23 @@ const RESOURCE_HUES = {
 };
 
 // --- commons ledger persistence ------------------------------------------------------
-
+function summarizeStakedAssets(parcels = []) {
+  const playerParcels = (Array.isArray(parcels) ? parcels : []).filter(
+    (parcel) => parcel && parcel.owner === 'player',
+  );
+  let batteryCount = 0;
+  for (const parcel of playerParcels) {
+    for (const node of parcel.nodes ?? []) {
+      if (node && node.type === 'battery') {
+        batteryCount += 1;
+      }
+    }
+  }
+  return {
+    parcelCount: playerParcels.length,
+    batteryCount,
+  };
+}
 function loadLedger() {
   try {
     const raw = globalThis.localStorage.getItem(LEDGER_KEY);
@@ -507,6 +523,11 @@ function raiseStructure(blueprintKey, berth) {
   if (!blueprint) return;
   const sectorKey = getSectorKey(berth.lat, berth.lon);
   const parcel = state.parcels.find((p) => p.id === sectorKey && p.owner === 'player');
+  const assets = summarizeStakedAssets(state.parcels);
+  const assetsEl = document.getElementById('hud-staked-assets');
+  if (assetsEl) {
+    assetsEl.textContent = `${assets.parcelCount} ${assets.parcelCount === 1 ? 'parcel' : 'parcels'} · ${assets.batteryCount} ${assets.batteryCount === 1 ? 'battery' : 'batteries'}`;
+  }
   if (!parcel || state.capital < blueprint.cost) return;
   state.capital -= blueprint.cost;
   parcel.nodes.push({

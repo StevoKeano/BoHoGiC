@@ -49,6 +49,11 @@ test('sw.js declares a versioned cache and pre-carries the full shell cargo', ()
   const courierSource = readCharter('sw.js');
   const cacheNameMatch = /CACHE_NAME\s*=\s*['"](bohogic-shell-v\d+)['"]/.exec(courierSource);
   assert.ok(cacheNameMatch, 'sw.js should define CACHE_NAME as "bohogic-shell-vN"');
+  assert.equal(
+    cacheNameMatch[1],
+    'bohogic-shell-v10',
+    'the steward badge milestone must charter bohogic-shell-v10 so Safari drops the pre-badge shell cargo'
+  );
   for (const cargo of SHELL_CARGO) {
     assert.ok(courierSource.includes(cargo), `shell cargo ${cargo} missing from sw.js`);
   }

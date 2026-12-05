@@ -88,7 +88,14 @@ html, body {
   color: var(--accent-emerald);
 }
 
-.hud-cell--wide { grid-column: 1 / -1; }
+.hud-cell--wide,
+.hud-cell--assets { grid-column: 1 / -1; }
+
+#hud-staked-assets {
+  color: var(--accent-amber);
+  font-size: 0.95rem;
+  line-height: 1.25;
+}
 
 #hud-grid-status[data-state="BROWNOUT"] {
   color: var(--danger-sag);

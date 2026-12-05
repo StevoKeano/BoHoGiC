@@ -1016,3 +1016,144 @@ test('startup hydration adopts an ahead ledger and files back when local progres
   assert.equal(darkState.capital, 777, 'offline progress must stay intact');
   assert.match(dark.doc.elements['steward-sync-status'].textContent, /offline|dark/i, 'the readout should admit the relay is dark');
 });
+
+// --- staked asset visibility ---------------------------------------------------------
+
+function forgeHudConsole(ids = [
+  'hud-networth',
+  'hud-cashflow',
+  'hud-energy',
+  'hud-grid-status',
+  'hud-staked-assets',
+]) {
+  const doc = {
+    elements: {},
+    getElementById(id) {
+      return this.elements[id] ?? null;
+    },
+    createElement(tag) {
+      return { tag, textContent: '', className: '' };
+    },
+  };
+  for (const id of ids) {
+    doc.elements[id] = {
+      textContent: '',
+      dataset: {},
+      classList: { toggle() {} },
+    };
+  }
+  return doc;
+}
+
+test('staked-asset counting tallies steward parcels and battery banks across field aliases', async () => {
+  const app = await import('../src/app.js');
+  assert.equal(typeof app.summarizeStakedAssets, 'function', 'the console should expose staked-asset counting');
+
+  const assets = app.summarizeStakedAssets(
+    [
+      {
+        id: '30.355_-97.975',
+        owner: 'player',
+        nodes: [
+          { type: 'battery', capacityKwh: 50 },
+          { type: 'solar' },
+        ],
+      },
+      {
+        id: '30.360_-97.970',
+        owner: 'steward-badge',
+        nodes: [
+          { kind: 'battery' },
+          { blueprint: 'battery-bank' },
+        ],
+      },
+      {
+        id: '30.365_-97.965',
+        owner: 'neighboring steward',
+        nodes: [{ kind: 'battery' }],
+      },
+      null,
+    ],
+    'steward-badge'
+  );
+
+  assert.equal(assets.parcelCount, 2, 'steward-owned parcels should survive owner-id drift');
+  assert.equal(assets.batteryCount, 3, 'battery banks should count from type, kind, and blueprint aliases');
+  assert.equal(assets.batteryCapacityKwh, 250, 'battery capacity should accumulate known kWh');
+  assert.equal(assets.storageCapacityKwh, 250, 'the HUD summary should expose a storage-capacity alias');
+});
+
+test('the HUD repaints steward parcels, batteries, and storage capacity without a browser DOM', async () => {
+  const app = await import('../src/app.js');
+  assert.equal(typeof app.renderHud, 'function', 'the console should expose HUD rendering for the survey bench');
+
+  const doc = forgeHudConsole();
+  app.renderHud({
+    doc,
+    stewardId: 'steward-badge',
+    stewardState: {
+      netWorth: 206191,
+      passiveCashflowDelta: 44.74,
+      energyStored: 0,
+      energyCapacity: 400,
+      gridStatus: 'OPERATIONAL',
+      parcels: [
+        { id: 'a', owner: 'player', nodes: [{ kind: 'battery', capacityKwh: 100 }] },
+        { id: 'b', owner: 'steward-badge', nodes: [{ type: 'battery', capacity: 100 }] },
+        { id: 'c', owner: 'neighboring steward', nodes: [{ kind: 'battery' }] },
+      ],
+    },
+  });
+
+  assert.equal(doc.elements['hud-networth'].textContent, '$206,191');
+  assert.equal(doc.elements['hud-cashflow'].textContent, '$44.74/tick');
+  assert.equal(doc.elements['hud-energy'].textContent, '0 / 400 kWh');
+  assert.equal(doc.elements['hud-grid-status'].textContent, 'OPERATIONAL');
+  assert.equal(doc.elements['hud-grid-status'].dataset.state, 'OPERATIONAL');
+  assert.equal(
+    doc.elements['hud-staked-assets'].textContent,
+    '2 parcels · 2 batteries · 200 kWh storage',
+    'the staked-assets HUD should surface accumulated batteries immediately'
+  );
+});
+
+test('raising a battery bank grows steward storage and repaints the HUD in the same motion', async () => {
+  const app = await import('../src/app.js');
+  const { getSectorKey } = await import('../src/api-client.js');
+  assert.equal(typeof app.raiseStructure, 'function', 'the console should expose structure raising for the survey bench');
+
+  const berth = { lat: 30.355, lon: -97.975 };
+  const parcelId = getSectorKey(berth.lat, berth.lon);
+  const doc = forgeHudConsole();
+  let harvests = 0;
+  const stewardState = {
+    capital: 1000,
+    netWorth: 1000,
+    energyStored: 0,
+    energyCapacity: 200,
+    gridStatus: 'OPERATIONAL',
+    policies: { priceCapStrictness: 0, permitStrictness: 0, redistributionRate: 0 },
+    avatar: { incubatorTier: 1 },
+    parcels: [{ id: parcelId, owner: 'player', nodes: [] }],
+  };
+
+  app.raiseStructure('battery-bank', berth, {
+    doc,
+    map: null,
+    stewardId: 'player',
+    stewardState,
+    audioWorkshop: { playHarvest: () => { harvests += 1; } },
+  });
+
+  assert.equal(harvests, 1, 'raising a structure should still ring the harvest signal');
+  assert.equal(stewardState.capital, 780, 'the battery bank should draw its construction cost');
+  assert.equal(stewardState.parcels[0].nodes.length, 1, 'the battery bank should land on the staked parcel');
+  assert.equal(stewardState.parcels[0].nodes[0].type, 'battery', 'the node should carry the sim-engine node type');
+  assert.equal(stewardState.parcels[0].nodes[0].kind, 'battery', 'the node should also carry the blueprint kind for HUD counting');
+  assert.equal(stewardState.energyCapacity, 300, 'battery banks should grow the local energy vault');
+  assert.match(
+    doc.elements['hud-staked-assets'].textContent,
+    /1 battery.*100 kWh storage/,
+    'the HUD should count the battery immediately after construction'
+  );
+});

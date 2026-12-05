@@ -53,6 +53,8 @@ const NODE_BLUEPRINTS = {
   makerspace: { kind: 'makerspace', tier: 2, cost: 520, heightM: 10, label: 'Makerspace' },
 };
 
+const BATTERY_BANK_CAPACITY_KWH = 100;
+
 const RESOURCE_HUES = {
   biomass: '#7fae7a',
   high_voltage_salvage: '#f2b134',
@@ -61,22 +63,65 @@ const RESOURCE_HUES = {
 };
 
 // --- commons ledger persistence ------------------------------------------------------
-function summarizeStakedAssets(parcels = []) {
-  const playerParcels = (Array.isArray(parcels) ? parcels : []).filter(
-    (parcel) => parcel && parcel.owner === 'player',
+function isStewardParcelOwner(parcel, stewardId = stewardBadgeId) {
+  if (!parcel) return false;
+  if (parcel.owner === 'player' || parcel.steward === true) return true;
+  if (!stewardId) return false;
+  return (
+    parcel.owner === stewardId ||
+    parcel.player_id === stewardId ||
+    parcel.owner_player_id === stewardId
   );
+}
+
+function isBatteryNode(node) {
+  if (!node) return false;
+  return (
+    node.kind === 'battery' ||
+    node.type === 'battery' ||
+    node.blueprint === 'battery-bank' ||
+    node.label === 'Battery Bank'
+  );
+}
+
+function batteryNodeCapacityKwh(node) {
+  const raw =
+    node?.capacityKwh ??
+    node?.storageCapacityKwh ??
+    node?.capacity ??
+    node?.capacity_kwh ??
+    BATTERY_BANK_CAPACITY_KWH;
+  const capacity = Number.parseFloat(raw);
+  return Number.isFinite(capacity) ? Math.max(0, capacity) : BATTERY_BANK_CAPACITY_KWH;
+}
+
+export function summarizeStakedAssets(parcels = [], stewardId = stewardBadgeId) {
+  const playerParcels = (Array.isArray(parcels) ? parcels : []).filter((parcel) =>
+    isStewardParcelOwner(parcel, stewardId)
+  );
+
   let batteryCount = 0;
+  let batteryCapacityKwh = 0;
   for (const parcel of playerParcels) {
     for (const node of parcel.nodes ?? []) {
-      if (node && node.type === 'battery') {
-        batteryCount += 1;
-      }
+      if (!isBatteryNode(node)) continue;
+      batteryCount += 1;
+      batteryCapacityKwh += batteryNodeCapacityKwh(node);
     }
   }
+
   return {
     parcelCount: playerParcels.length,
     batteryCount,
+    batteryCapacityKwh,
+    storageCapacityKwh: batteryCapacityKwh,
   };
+}
+
+function formatStakedAssets(assets) {
+  const parcelWord = assets.parcelCount === 1 ? 'parcel' : 'parcels';
+  const batteryWord = assets.batteryCount === 1 ? 'battery' : 'batteries';
+  return `${assets.parcelCount} ${parcelWord} · ${assets.batteryCount} ${batteryWord} · ${assets.batteryCapacityKwh} kWh storage`;
 }
 function loadLedger() {
   try {
@@ -485,7 +530,7 @@ async function fetchWeatherFeed() {
 
 async function stakeCurrentParcel() {
   const sectorKey = getSectorKey(surveyPosition.lat, surveyPosition.lng);
-  if (state.parcels.some((parcel) => parcel.id === sectorKey && parcel.owner === 'player')) return;
+  if (state.parcels.some((parcel) => parcel.id === sectorKey && isStewardParcelOwner(parcel))) return;
   if (state.capital < STAKE_COST) return;
   const elevation = await fetchParcelElevation(surveyPosition.lat, surveyPosition.lng);
   state.capital -= STAKE_COST;
@@ -518,25 +563,40 @@ async function stakeCurrentParcel() {
   void stewardSyncHandle?.syncPurse?.({ urgent: true });
 }
 
-function raiseStructure(blueprintKey, berth) {
+export function raiseStructure(blueprintKey, berth, deps = {}) {
   const blueprint = NODE_BLUEPRINTS[blueprintKey];
   if (!blueprint) return;
+
+  const doc = deps.doc ?? globalThis.document;
+  const stewardState = deps.stewardState ?? state;
+  const stewardId = deps.stewardId ?? stewardBadgeId;
+  const surveyChart = deps.map ?? map;
+  const workshop = deps.audioWorkshop ?? synth;
+
   const sectorKey = getSectorKey(berth.lat, berth.lon);
-  const parcel = state.parcels.find((p) => p.id === sectorKey && p.owner === 'player');
-  const assets = summarizeStakedAssets(state.parcels);
-  const assetsEl = document.getElementById('hud-staked-assets');
-  if (assetsEl) {
-    assetsEl.textContent = `${assets.parcelCount} ${assets.parcelCount === 1 ? 'parcel' : 'parcels'} · ${assets.batteryCount} ${assets.batteryCount === 1 ? 'battery' : 'batteries'}`;
-  }
-  if (!parcel || state.capital < blueprint.cost) return;
-  state.capital -= blueprint.cost;
-  parcel.nodes.push({
-    id: `${blueprintKey}-${state.tick}-${parcel.nodes.length}`,
+  const parcel = (stewardState.parcels ?? []).find(
+    (candidate) => candidate.id === sectorKey && isStewardParcelOwner(candidate, stewardId)
+  );
+  if (!parcel || (stewardState.capital ?? 0) < blueprint.cost) return;
+
+  stewardState.capital = (stewardState.capital ?? 0) - blueprint.cost;
+  parcel.nodes = parcel.nodes ?? [];
+
+  const capacityKwh = blueprint.kind === 'battery' ? BATTERY_BANK_CAPACITY_KWH : null;
+  const node = {
+    id: `${blueprintKey}-${stewardState.tick ?? 0}-${parcel.nodes.length}`,
     type: blueprint.kind,
+    kind: blueprint.kind,
     tier: blueprint.tier,
     efficiency: 1.0,
-  });
-  const source = map?.getSource('homestead-structures');
+  };
+  if (capacityKwh) {
+    node.capacityKwh = capacityKwh;
+    stewardState.energyCapacity = (stewardState.energyCapacity ?? 0) + capacityKwh;
+  }
+  parcel.nodes.push(node);
+
+  const source = surveyChart?.getSource?.('homestead-structures');
   if (source) {
     const census = source.getData ? source.getData() : emptyFeatureCollection();
     census.features.push({
@@ -546,21 +606,23 @@ function raiseStructure(blueprintKey, berth) {
     });
     source.setData(census);
   }
-  synth.playHarvest();
-  saveLedger(state);
+
+  workshop.playHarvest();
+  saveLedger(stewardState);
+  renderAll({ doc, stewardState, stewardId });
 }
 
 // --- map rendering ---------------------------------------------------------------------------------
 
-function renderRings() {
+function renderRings({ stewardState = state, stewardId = stewardBadgeId } = {}) {
   const features = [];
   features.push({
     type: 'Feature',
     properties: { ringKind: 'scanner' },
     geometry: { type: 'LineString', coordinates: circlePolygon(surveyPosition.lng, surveyPosition.lat, SCANNER_RADIUS_M).coordinates[0] },
   });
-  for (const parcel of state.parcels) {
-    if (parcel.owner !== 'player') {
+  for (const parcel of stewardState.parcels ?? []) {
+    if (!isStewardParcelOwner(parcel, stewardId)) {
       // stakes filed by fellow stewards on the edge ledger — worn amber so the
       // commons grid shows shared occupation at a glance
       features.push({
@@ -575,7 +637,7 @@ function renderRings() {
       properties: { ringKind: 'parcel' },
       geometry: sectorSquareGeometry(parcel.lat, parcel.lon),
     });
-    for (const node of parcel.nodes) {
+    for (const node of parcel.nodes ?? []) {
       features.push({
         type: 'Feature',
         properties: { ringKind: 'harvest' },
@@ -587,26 +649,41 @@ function renderRings() {
   if (source) source.setData({ type: 'FeatureCollection', features });
 }
 
-function renderAll() {
-  renderRings();
-  renderHud();
-  renderPolicyReadouts();
-  renderIncubatorLadder();
+export function renderAll({ doc = globalThis.document, stewardState = state, stewardId = stewardBadgeId } = {}) {
+  renderRings({ stewardState, stewardId });
+  renderHud({ doc, stewardState, stewardId });
+  renderPolicyReadouts({ doc, stewardState });
+  renderIncubatorLadder({ doc, stewardState });
 }
 
 // --- HUD + citizen chatter ---------------------------------------------------------------------------
 
 const currency = (value) => `$${Math.round(value).toLocaleString('en-US')}`;
 
-function renderHud() {
-  document.getElementById('hud-networth').textContent = currency(state.netWorth);
-  document.getElementById('hud-cashflow').textContent =
-    `$${(state.passiveCashflowDelta ?? 0).toFixed(2)}/tick`;
-  document.getElementById('hud-energy').textContent =
-    `${Math.round(state.energyStored)} / ${state.energyCapacity} kWh`;
-  const gridReadout = document.getElementById('hud-grid-status');
-  gridReadout.textContent = state.gridStatus;
-  gridReadout.dataset.state = state.gridStatus;
+export function renderHud({ doc = globalThis.document, stewardState = state, stewardId = stewardBadgeId } = {}) {
+  if (!doc || !stewardState) return;
+
+  const setReadout = (id, value) => {
+    const readout = doc.getElementById(id);
+    if (readout) readout.textContent = value;
+  };
+
+  setReadout('hud-networth', currency(stewardState.netWorth ?? stewardState.capital ?? 0));
+  setReadout('hud-cashflow', `$${(stewardState.passiveCashflowDelta ?? 0).toFixed(2)}/tick`);
+  setReadout(
+    'hud-energy',
+    `${Math.round(stewardState.energyStored ?? 0)} / ${stewardState.energyCapacity ?? 0} kWh`
+  );
+
+  const gridReadout = doc.getElementById('hud-grid-status');
+  if (gridReadout) {
+    gridReadout.textContent = stewardState.gridStatus ?? 'OPERATIONAL';
+    if (!gridReadout.dataset) gridReadout.dataset = {};
+    gridReadout.dataset.state = stewardState.gridStatus ?? 'OPERATIONAL';
+  }
+
+  const assets = summarizeStakedAssets(stewardState.parcels ?? [], stewardId);
+  setReadout('hud-staked-assets', formatStakedAssets(assets));
 }
 
 const CHATTER_MIN_SPACING_TICKS = 12;
@@ -698,42 +775,56 @@ export function soundingTheSignals(previous, next, { synth: workshop = synth } =
 // --- commons compact (policy drawer) ---------------------------------------------------------------------
 // the drawer toggle and policy sliders are harnessed in rigCommonsConsole()
 
-function renderPolicyReadouts() {
-  const efficiency = computeMarketEfficiency(state.policies);
-  document.getElementById('readout-market-efficiency').textContent =
-    `${Math.round(efficiency * 100)}%`;
-  document.getElementById('readout-permit-delay').textContent =
-    `${getPermitDelaySeconds(state.policies)} s`;
-  const tieredWorkshops = state.parcels.reduce(
-    (sum, parcel) => sum + parcel.nodes.filter((node) => node.tier >= 2).length,
+function renderPolicyReadouts({ doc = globalThis.document, stewardState = state } = {}) {
+  if (!doc || !stewardState) return;
+
+  const policies = stewardState.policies ?? {};
+  const setReadout = (id, value) => {
+    const readout = doc.getElementById(id);
+    if (readout) readout.textContent = value;
+  };
+
+  const efficiency = computeMarketEfficiency(policies);
+  setReadout('readout-market-efficiency', `${Math.round(efficiency * 100)}%`);
+  setReadout('readout-permit-delay', `${getPermitDelaySeconds(policies)} s`);
+
+  const tieredWorkshops = (stewardState.parcels ?? []).reduce(
+    (sum, parcel) => sum + (parcel.nodes ?? []).filter((node) => node.tier >= 2).length,
     0
   );
-  const flightRisk = state.policies.redistributionRate > 0.18 && tieredWorkshops > 0;
-  const flightReadout = document.getElementById('readout-capital-flight');
-  flightReadout.textContent = flightRisk ? 'makerspace exodus risk' : 'stable';
-  flightReadout.classList.toggle('is-flight-risk', flightRisk);
+  const flightRisk = (policies.redistributionRate ?? 0) > 0.18 && tieredWorkshops > 0;
+  const flightReadout = doc.getElementById('readout-capital-flight');
+  if (flightReadout) {
+    flightReadout.textContent = flightRisk ? 'makerspace exodus risk' : 'stable';
+    flightReadout.classList?.toggle('is-flight-risk', flightRisk);
+  }
 }
 
 // --- incubator bay ---------------------------------------------------------------------------------------
 
-function renderIncubatorLadder() {
-  const doc = globalThis.document;
-  if (!doc) return;
+function renderIncubatorLadder({ doc = globalThis.document, stewardState = state } = {}) {
+  if (!doc || !stewardState) return;
   const ladder = doc.getElementById('incubator-ladder');
   if (!ladder) return;
+
+  const tier = stewardState.avatar?.incubatorTier ?? 1;
   ladder.textContent = '';
   INCUBATOR_THRESHOLDS.forEach((threshold, index) => {
     const rung = doc.createElement('li');
     rung.className = 'incubator-rung';
-    const tier = index + 1;
-    if (tier === state.avatar.incubatorTier) rung.classList.add('is-current');
-    rung.textContent = `Tier ${tier} — ${currency(threshold)} net worth`;
+    const rungTier = index + 1;
+    if (rungTier === tier) rung.classList?.add('is-current');
+    rung.textContent = `Tier ${rungTier} — ${currency(threshold)} net worth`;
     ladder.appendChild(rung);
   });
-  const nextThreshold = INCUBATOR_THRESHOLDS[state.avatar.incubatorTier];
-  doc.getElementById('incubator-next-hint').textContent = nextThreshold
-    ? `next charter tier at ${currency(nextThreshold)} net worth`
-    : 'grand charter tier reached — the commons hums at full tilt';
+
+  const nextThreshold = INCUBATOR_THRESHOLDS[tier];
+  const hint = doc.getElementById('incubator-next-hint');
+  if (hint) {
+    hint.textContent = nextThreshold
+      ? `next charter tier at ${currency(nextThreshold)} net worth`
+      : 'grand charter tier reached — the commons hums at full tilt';
+  }
 }
 
 // --- AR scanner ---------------------------------------------------------------------------------------------

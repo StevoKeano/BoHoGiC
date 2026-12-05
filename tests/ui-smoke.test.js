@@ -57,6 +57,7 @@ const REQUIRED_INSTRUMENT_IDS = [
   'hud-energy',
   'hud-grid-status',
   'hud-weather',
+  'btn-mute-audio',
   'btn-dev-walk',
   'dev-dpad',
   'policy-drawer',
@@ -362,4 +363,190 @@ test('the commons controller routes egress through setDomainMode wired to the ha
   assert.match(body, /addEventListener\(['"]keydown['"]/, 'the console should ride a keydown listener');
   assert.ok(body.includes("'Escape'") || body.includes('"Escape"'), 'Escape should be the egress key');
   assert.match(body, /\.resize\?\.\(\)/, 'exiting an overlay should call map.resize()');
+});
+
+// --- acoustic damper + citizen chatter -------------------------------------------------
+
+function forgeChatterLayer() {
+  const layer = { children: [] };
+  layer.appendChild = (child) => {
+    layer.children.push(child);
+    child.parentElement = layer;
+  };
+  return layer;
+}
+
+function forgeChatterConsole() {
+  const layer = forgeChatterLayer();
+  const doc = {
+    getElementById: (id) => (id === 'npc-bubble-layer' ? layer : null),
+    createElement: (tag) => {
+      const child = {
+        tag,
+        textContent: '',
+        className: '',
+        parentElement: null,
+        remove: () => {
+          const index = layer.children.indexOf(child);
+          if (index >= 0) layer.children.splice(index, 1);
+        },
+      };
+      return child;
+    },
+  };
+  return { doc, layer };
+}
+
+test('the harvest swell chimes only when passive cashflow crosses into the black', async () => {
+  const app = await import('../src/app.js');
+  assert.equal(typeof app.soundingTheSignals, 'function', 'the console should expose soundingTheSignals');
+
+  const chimes = [];
+  const quietWorkshop = {
+    playBrownout: () => chimes.push('brownout'),
+    playPermitFriction: () => chimes.push('friction'),
+    playDividend: () => chimes.push('dividend'),
+    playHarvest: () => chimes.push('harvest'),
+  };
+
+  let previous = {
+    gridStatus: 'OPERATIONAL',
+    permitDelaySeconds: 0,
+    avatar: { incubatorTier: 1 },
+    passiveCashflowDelta: 0,
+  };
+  const flowing = { ...previous, passiveCashflowDelta: 12 };
+
+  for (let tick = 1; tick <= 8; tick += 1) {
+    app.soundingTheSignals(previous, flowing, { synth: quietWorkshop, tick });
+    previous = flowing;
+  }
+
+  assert.equal(
+    chimes.filter((chime) => chime === 'harvest').length,
+    1,
+    'a steady passive drip must not ring the harvest swell every four ticks'
+  );
+});
+
+test('citizen chatter keeps to two bubbles, avoids consecutive parrots, and rests between utterances', async () => {
+  const app = await import('../src/app.js');
+  assert.equal(typeof app.releaseCitizenChatter, 'function', 'the console should expose releaseCitizenChatter');
+
+  const chatter = forgeChatterConsole();
+  const chatterLedger = { lastChatterUtterance: null, lastChatterTick: null };
+  const timers = [];
+  const setTimeoutImpl = (fn, ms) => {
+    timers.push({ fn, ms });
+    return timers.length;
+  };
+
+  const speak = (utterances, tick) =>
+    app.releaseCitizenChatter({
+      doc: chatter.doc,
+      bubbles: utterances,
+      tick,
+      chatterLedger,
+      setTimeoutImpl,
+    });
+
+  speak(['permit friction bites', 'permit friction bites', 'surplus boom'], 0);
+  assert.equal(chatter.layer.children.length, 1, 'one citizen bubble should drift in');
+  assert.equal(timers.length, 1, 'a fresh bubble should be chartered for a short life');
+  assert.equal(timers[0].ms, 5000, 'citizen bubbles should clear after 5 seconds');
+
+  speak(['permit friction bites'], 1);
+  speak(['permit friction bites'], 2);
+  assert.equal(chatter.layer.children.length, 1, 'the commons should not parrot the same bubble back to back');
+  assert.equal(timers.length, 1, 'a parroted bubble should not schedule another drift');
+
+  speak(['surplus boom'], 11);
+  assert.equal(chatter.layer.children.length, 1, 'the citizen chatter cooldown should quiet rapid-fire bubbles');
+
+  speak(['surplus boom'], 12);
+  assert.equal(chatter.layer.children.length, 2, 'a rested new utterance may join the commons');
+
+  speak(['permit friction bites'], 13);
+  assert.equal(chatter.layer.children.length, 2, 'the chatter layer must not pile past two bubbles');
+
+  speak(['permit friction bites'], 24);
+  assert.equal(chatter.layer.children.length, 2, 'the chatter layer must still cap at two bubbles');
+
+  for (const timer of timers) timer.fn();
+  assert.equal(chatter.layer.children.length, 0, 'spent bubbles should be swept from the commons');
+});
+
+test('stale citizen chatter piles are swept back to the commons limit', async () => {
+  const app = await import('../src/app.js');
+  const chatter = forgeChatterConsole();
+
+  for (const text of ['first', 'second', 'third', 'fourth']) {
+    const bubble = chatter.doc.createElement('div');
+    bubble.className = 'npc-bubble';
+    bubble.textContent = text;
+    chatter.layer.appendChild(bubble);
+  }
+
+  app.releaseCitizenChatter({
+    doc: chatter.doc,
+    bubbles: [],
+    tick: 0,
+    chatterLedger: { lastChatterUtterance: null, lastChatterTick: null },
+    setTimeoutImpl: () => 0,
+  });
+
+  assert.equal(chatter.layer.children.length, 2, 'the bubble layer should never keep more than two stale bubbles');
+});
+
+test('the commons HUD carries an acoustic damper hatch', async () => {
+  const { body } = await probeFeed('/index.html');
+  assert.ok(
+    body.includes('<button type="button" class="hud-btn" id="btn-mute-audio" aria-pressed="false">Sound: On</button>'),
+    'the HUD should carry a #btn-mute-audio acoustic damper'
+  );
+});
+
+test('the acoustic damper hatch toggles the feedback workshop and lights its state', async () => {
+  const app = await import('../src/app.js');
+  assert.equal(typeof app.attachMuteToggle, 'function', 'the console should expose attachMuteToggle');
+
+  const listeners = {};
+  const attributes = { 'aria-pressed': 'false' };
+  const button = {
+    textContent: 'Sound: On',
+    addEventListener: (type, handler) => {
+      (listeners[type] ??= []).push(handler);
+    },
+    fire: (type) => {
+      for (const handler of listeners[type] ?? []) handler({});
+    },
+    setAttribute: (name, value) => {
+      attributes[name] = String(value);
+    },
+    getAttribute: (name) => attributes[name] ?? null,
+  };
+  const doc = { getElementById: (id) => (id === 'btn-mute-audio' ? button : null) };
+  const workshop = {
+    muted: false,
+    isMuted: () => workshop.muted,
+    setMuted: (flag) => {
+      workshop.muted = Boolean(flag);
+    },
+  };
+
+  app.attachMuteToggle({ doc, audioWorkshop: workshop });
+
+  assert.equal(workshop.muted, false, 'the feedback workshop starts awake');
+  assert.equal(button.getAttribute('aria-pressed'), 'false', 'the damper starts unpressed');
+  assert.equal(button.textContent, 'Sound: On', 'the damper starts as Sound: On');
+
+  button.fire('click');
+  assert.equal(workshop.muted, true, 'the hatch should dampen the feedback workshop');
+  assert.equal(button.getAttribute('aria-pressed'), 'true', 'the damper should report itself pressed');
+  assert.match(button.textContent, /Sound: (?:Off|Muted)/, 'the damper label should show the quiet state');
+
+  button.fire('click');
+  assert.equal(workshop.muted, false, 'a second tap should wake the feedback workshop');
+  assert.equal(button.getAttribute('aria-pressed'), 'false', 'the damper should report itself unpressed again');
+  assert.match(button.textContent, /Sound: On/, 'the damper label should show the audible state');
 });

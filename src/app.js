@@ -574,14 +574,46 @@ function renderHud() {
   gridReadout.dataset.state = state.gridStatus;
 }
 
-function releaseCitizenChatter() {
-  const layer = document.getElementById('npc-bubble-layer');
-  layer.textContent = '';
-  for (const utterance of state.npcBubbles.slice(0, 3)) {
-    const bubble = document.createElement('div');
+const CHATTER_MIN_SPACING_TICKS = 12;
+const CHATTER_MAX_BUBBLES = 2;
+const CHATTER_BUBBLE_LIFETIME_MS = 5000;
+const internalChatterLedger = { lastChatterUtterance: null, lastChatterTick: null };
+
+export function releaseCitizenChatter({
+  doc = globalThis.document,
+  bubbles = state.npcBubbles,
+  tick = tickCount,
+  chatterLedger = internalChatterLedger,
+  setTimeoutImpl = globalThis.setTimeout,
+} = {}) {
+  if (!doc) return;
+
+  const layer = doc.getElementById('npc-bubble-layer');
+  if (!layer) return;
+
+  const candidate = Array.isArray(bubbles) ? bubbles[0] ?? null : null;
+  const rested =
+    chatterLedger.lastChatterTick === null ||
+    tick - chatterLedger.lastChatterTick >= CHATTER_MIN_SPACING_TICKS;
+
+  if (candidate && candidate !== chatterLedger.lastChatterUtterance && rested) {
+    chatterLedger.lastChatterUtterance = candidate;
+    chatterLedger.lastChatterTick = tick;
+
+    const bubble = doc.createElement('div');
     bubble.className = 'npc-bubble';
-    bubble.textContent = utterance;
+    bubble.textContent = candidate;
     layer.appendChild(bubble);
+
+    if (typeof setTimeoutImpl === 'function') {
+      setTimeoutImpl(() => bubble.remove?.(), CHATTER_BUBBLE_LIFETIME_MS);
+    }
+  }
+
+  while (layer.children && layer.children.length > CHATTER_MAX_BUBBLES) {
+    const oldest = layer.children[0];
+    if (oldest?.remove) oldest.remove();
+    else break;
   }
 }
 
@@ -598,15 +630,18 @@ function simulationTick() {
   incubatorHandle?.update?.();
 }
 
-function soundingTheSignals(previous, next) {
+export function soundingTheSignals(previous, next, { synth: workshop = synth } = {}) {
   if (next.gridStatus === 'BROWNOUT' && previous.gridStatus !== 'BROWNOUT') {
-    synth.playBrownout();
+    workshop.playBrownout();
   } else if (next.permitDelaySeconds > 0 && previous.permitDelaySeconds === 0) {
-    synth.playPermitFriction();
+    workshop.playPermitFriction();
   } else if (next.avatar.incubatorTier > previous.avatar.incubatorTier) {
-    synth.playDividend();
-  } else if ((next.passiveCashflowDelta ?? 0) > 0 && tickCount % 4 === 0) {
-    synth.playHarvest();
+    workshop.playDividend();
+  } else if (
+    (next.passiveCashflowDelta ?? 0) > 0 &&
+    (previous.passiveCashflowDelta ?? 0) <= 0
+  ) {
+    workshop.playHarvest();
   }
 }
 
@@ -760,11 +795,33 @@ export function attachDomainSwitcher(deps = DOMAIN_DEPS) {
   });
 }
 
+// acoustic damper hatch: one switch between the feedback workshop's audible
+// signals and quiet stewardship — aria-pressed carries the pressed state
+function setMuteHatchState(button, workshop) {
+  const quiet = Boolean(workshop.isMuted());
+  button.setAttribute('aria-pressed', String(quiet));
+  button.textContent = quiet ? 'Sound: Off' : 'Sound: On';
+}
+
+export function attachMuteToggle({ doc = globalThis.document, audioWorkshop = synth } = {}) {
+  if (!doc) return;
+
+  const hatch = doc.getElementById('btn-mute-audio');
+  if (!hatch) return;
+
+  setMuteHatchState(hatch, audioWorkshop);
+  hatch.addEventListener('click', () => {
+    audioWorkshop.setMuted(!audioWorkshop.isMuted());
+    setMuteHatchState(hatch, audioWorkshop);
+  });
+}
+
 // the steward's field rig: every HUD control, tray, and drawer harnessed once a
 // live console is aboard. Kept out of the module top level so the survey bench
 // can import the controller without tripping over absent DOM hardware.
 function rigCommonsConsole() {
   globalThis.addEventListener('pointerdown', () => synth.unlock(), { once: true });
+  attachMuteToggle();
 
   document.getElementById('btn-dev-walk').addEventListener('click', () => {
     const pad = document.getElementById('dev-dpad');

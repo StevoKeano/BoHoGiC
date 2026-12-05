@@ -378,3 +378,81 @@ export async function fetchSectorLeaderboard(sectorId, { fetchImpl, baseUrl = ED
     leaderboard: Array.isArray(packet.leaderboard) ? packet.leaderboard : [],
   };
 }
+
+// --- steward badge relay (cross-device commons ledger, milestones 2 & 3) ----------
+
+// One badge, many devices: a steward files their purse papers (capital,
+// net_worth, incubator tier, energy surplus) at the edge so a phone, an iPad,
+// and the workshop PC all read the same commons standing. Every leg answers a
+// plain packet — no leg ever throws at the console, because a steward tending
+// the grid offline must never watch the page fall over.
+export const EDGE_BASE_URL = EDGE_API_BASE;
+
+// an injected transport wins; `null`/`false` asks for the dark wire (no fetch at
+// all), and a browser or node with fetch on board supplies the real wire
+function resolveBadgeTransport(fetchImpl) {
+  if (typeof fetchImpl === 'function') return fetchImpl;
+  if (fetchImpl === null || fetchImpl === false) return null;
+  if (typeof globalThis.fetch === 'function') {
+    return (endpoint, relayInit) => globalThis.fetch(endpoint, relayInit);
+  }
+  return null;
+}
+
+function distillFiledPlayer(packet) {
+  const player = packet ? packet.player : null;
+  return player && typeof player === 'object' ? player : null;
+}
+
+export async function fetchRemotePlayer(playerId, { fetchImpl, baseUrl = EDGE_BASE_URL } = {}) {
+  const transport = resolveBadgeTransport(fetchImpl);
+  if (!transport) return { ok: false, offline: true };
+  const badgeId = typeof playerId === 'string' ? playerId.trim() : String(playerId ?? '').trim();
+  const endpoint = `${baseUrl}/api/player?player_id=${encodeURIComponent(badgeId)}`;
+
+  let response = null;
+  try {
+    response = await transport(endpoint, { method: 'GET', headers: { Accept: 'application/json' } });
+  } catch {
+    return { ok: false, offline: true };
+  }
+  if (!response) return { ok: false, offline: true };
+  if (response.status === 404) return { ok: false, notFound: true };
+  if (response.ok !== true) return { ok: false, offline: true };
+
+  let packet = null;
+  try {
+    packet = typeof response.json === 'function' ? await response.json() : null;
+  } catch {
+    return { ok: false, offline: true };
+  }
+  const player = distillFiledPlayer(packet);
+  if (!player) return { ok: false, offline: true };
+  return { ok: true, player };
+}
+
+export async function postPlayerLedger(payload, { fetchImpl, baseUrl = EDGE_BASE_URL } = {}) {
+  const transport = resolveBadgeTransport(fetchImpl);
+  if (!transport) return { ok: false, offline: true };
+  let response = null;
+  try {
+    response = await transport(`${baseUrl}/api/player`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload ?? {}),
+    });
+  } catch {
+    return { ok: false, offline: true };
+  }
+  if (!response || response.ok !== true) return { ok: false, offline: true };
+
+  let packet = null;
+  try {
+    packet = typeof response.json === 'function' ? await response.json() : null;
+  } catch {
+    return { ok: false, offline: true };
+  }
+  const player = distillFiledPlayer(packet);
+  if (!player) return { ok: false, offline: true };
+  return { ok: true, player };
+}

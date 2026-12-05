@@ -245,3 +245,60 @@ export function stepSimulationTick(state, weather = DEFAULT_WEATHER) {
   next.npcBubbles = collectCitizenBubbles(next, marketEfficiency, migratedCount);
   return next;
 }
+
+// --- Steward Badge reconciliation (cross-device commons standing) -----------------
+//
+// One steward, many devices. The edge ledger files { capital, net_worth,
+// energy_surplus, incubator_tier } per player_id; this pure merge decides which
+// purse keeps the seat. `forceRemote: true` is the steward explicitly importing
+// another device's badge; the default hydration path only ever moves the purse
+// upward, so offline progress is never clawed back by a stale filing.
+// `localState` is never mutated.
+
+const STEWARD_TIER_FLOOR = 1;
+const STEWARD_TIER_CEILING = INCUBATOR_THRESHOLDS.length;
+
+function finiteShelf(value, fallback) {
+  const numeric = typeof value === 'number' ? value : Number.parseFloat(value);
+  return Number.isFinite(numeric) ? numeric : fallback;
+}
+
+// the charter rung a purse sits on, clamped to the 1..5 ladder
+export function incubatorTierForNetWorth(netWorth) {
+  const rung = incubatorTierFor(finiteShelf(netWorth, 0));
+  return Math.min(STEWARD_TIER_CEILING, Math.max(STEWARD_TIER_FLOOR, rung));
+}
+
+export function reconcileStewardLedger(localState, remotePlayer, { forceRemote = false } = {}) {
+  const local = { ...(localState ?? createInitialState()) };
+  if (!remotePlayer || typeof remotePlayer !== 'object') return local;
+
+  const localCapital = finiteShelf(local.capital, 0);
+  const localNetWorth = finiteShelf(local.netWorth, 0);
+  const localSurplus = finiteShelf(local.energySurplus, 0);
+
+  const filedCapital = finiteShelf(remotePlayer.capital, localCapital);
+  const filedNetWorth = finiteShelf(remotePlayer.net_worth, localNetWorth);
+  const filedSurplus = finiteShelf(remotePlayer.energy_surplus, localSurplus);
+
+  let capital = localCapital;
+  let netWorth = localNetWorth;
+  let energySurplus = localSurplus;
+
+  if (forceRemote) {
+    // the steward is carrying their standing across devices: the filed ledger wins
+    capital = filedCapital;
+    netWorth = filedNetWorth;
+    energySurplus = filedSurplus;
+  } else {
+    // startup hydration: keep the higher snapshot so offline progress survives
+    capital = Math.max(localCapital, filedCapital);
+    netWorth = Math.max(localNetWorth, filedNetWorth);
+    energySurplus = filedNetWorth > localNetWorth ? filedSurplus : localSurplus;
+  }
+
+  const avatar = { ...(local.avatar ?? {}) };
+  avatar.incubatorTier = incubatorTierForNetWorth(netWorth);
+
+  return { ...local, capital, netWorth, energySurplus, avatar };
+}

@@ -7,6 +7,8 @@ import {
   stepSimulationTick,
   computeMarketEfficiency,
   getPermitDelaySeconds,
+  reconcileStewardLedger,
+  incubatorTierForNetWorth,
   INCUBATOR_THRESHOLDS,
 } from './sim-engine.js';
 import {
@@ -17,6 +19,8 @@ import {
   reverseGeocodeSector,
   fetchRemoteSector,
   postParcelClaim,
+  fetchRemotePlayer,
+  postPlayerLedger,
 } from './api-client.js';
 import { createAudioSynth } from './audio-synth.js';
 import {
@@ -145,7 +149,14 @@ function forgeStewardBadge() {
   return fresh;
 }
 
-const playerId = forgeStewardBadge();
+// the badge is mutable because a steward may link a different device's id at
+// runtime — every edge-ledger filing reads it fresh through stewardBadge()
+let stewardBadgeId = forgeStewardBadge();
+
+// the steward badge relay: throttle, charter, and the filed-ledger shelf
+const STEWARD_BADGE_SHELF = 'bohogic:steward-badge';
+const STEWARD_FILING_INTERVAL_MS = 15000; // a purse shift files at most every 15s
+const STEWARD_ID_CHARTER = /^[A-Za-z0-9-]{6,64}$/; // >= 6 alphanumeric / hyphen chars
 
 const synth = createAudioSynth();
 
@@ -422,7 +433,7 @@ async function runSectorSurvey() {
   for (const filedParcel of filedLedger.parcels) {
     const parcelId = filedParcel.parcel_id ?? filedParcel.id;
     const owner = filedParcel.owner ?? filedParcel.owner_player_id ?? 'neighboring steward';
-    if (!parcelId || owner === playerId) continue;
+    if (!parcelId || owner === stewardBadgeId) continue;
     if (state.parcels.some((parcel) => parcel.id === parcelId)) continue;
     state.parcels.push({
       id: parcelId,
@@ -481,7 +492,7 @@ async function stakeCurrentParcel() {
   postParcelClaim({
     sector_id: sectorKey,
     parcel_id: sectorKey,
-    player_id: playerId,
+    player_id: stewardBadgeId,
     lat: quant.lat,
     lon: quant.lon,
     policy_snapshot: { ...state.policies },
@@ -816,10 +827,332 @@ export function attachMuteToggle({ doc = globalThis.document, audioWorkshop = sy
   });
 }
 
+// --- steward badge: one commons standing, every device ---------------------------------
+//
+// The edge commons ledger files a purse per steward id — capital, net worth, stored
+// surplus, and incubator tier. Claim that id once and a phone, an iPad, and a
+// workshop PC all read the same standing: startup hydration pulls the filed ledger
+// (never clawing back offline progress), the purse is filed back on a 15s throttle,
+// and a parcel stake or charter tier-up files immediately. Every path below is
+// DOM/vault guarded so the survey bench keeps importing this module inert.
+
+// the last ledger this device read or filed, kept beside the badge id
+let stewardSyncHandle = null;
+
+export function sanitizeStewardBadgeId(rawId) {
+  const badgeId = typeof rawId === 'string' ? rawId.trim() : '';
+  return STEWARD_ID_CHARTER.test(badgeId) ? badgeId : null;
+}
+
+// the papers the relay expects on POST /api/player
+export function stewardLedgerPapers(ledger, badgeId, nowMs = Date.now()) {
+  const netWorthVal = Number(ledger?.netWorth) || 0;
+  let thresholdTier = 1;
+  if (Array.isArray(INCUBATOR_THRESHOLDS)) {
+    for (let i = 0; i < INCUBATOR_THRESHOLDS.length; i += 1) {
+      if (netWorthVal >= INCUBATOR_THRESHOLDS[i]) thresholdTier = i + 1;
+    }
+  }
+  const avatarTier = Number.isFinite(ledger?.avatar?.incubatorTier) ? ledger.avatar.incubatorTier : 1;
+  const rung = Math.min(
+    Array.isArray(INCUBATOR_THRESHOLDS) ? INCUBATOR_THRESHOLDS.length : 5,
+    Math.max(1, thresholdTier, avatarTier)
+  );
+  return {
+    player_id: badgeId,
+    capital: Number(ledger?.capital) || 0,
+    net_worth: Number(ledger?.netWorth) || 0,
+    energy_surplus: Number(ledger?.energySurplus) || 0,
+    incubator_tier: rung,
+    updated_ms: nowMs,
+  };
+}
+
+export function stewardLedgerFilingDue({
+  nowMs = Date.now(),
+  lastFiledMs = 0,
+  purseChanged = false,
+  urgent = false,
+  intervalMs = STEWARD_FILING_INTERVAL_MS,
+} = {}) {
+  if (!purseChanged) return false;
+  if (urgent) return true;
+  const since = Number.isFinite(lastFiledMs) ? lastFiledMs : 0;
+  return nowMs - since >= intervalMs;
+}
+
+// local progress leads the filed ledger, so the merged purse should be pushed back
+export function localLedgerOutpacesFiling(ledger, remotePlayer) {
+  if (!ledger || !remotePlayer) return false;
+  const capital = Number(ledger.capital) || 0;
+  const netWorth = Number(ledger.netWorth) || 0;
+  return (
+    netWorth > (Number(remotePlayer.net_worth) || 0) ||
+    capital > (Number(remotePlayer.capital) || 0)
+  );
+}
+
+function readStewardBadgeId(storage = globalThis.localStorage) {
+  try {
+    const etched = storage?.getItem?.(PLAYER_ID_KEY);
+    return typeof etched === 'string' && etched.trim() ? etched.trim() : null;
+  } catch {
+    return null; // a dark vault simply means no badge claimed on this device
+  }
+}
+
+function etchStewardShelf(key, value, storage = globalThis.localStorage) {
+  try {
+    storage?.setItem?.(key, value);
+  } catch {
+    // a full browser vault must never interrupt the grid
+  }
+}
+
+function reportStewardSync(doc, message, kind = 'info') {
+  const readout = doc?.getElementById?.('steward-sync-status');
+  if (!readout) return;
+  readout.textContent = message;
+  readout.dataset.state = kind;
+}
+
+// harness the badge hatch, its drawer, the copy hatch, and the id link field.
+// Returns the controller the heartbeat and the stake handler lean on, or null
+// when the console shell was never rigged with the badge hardware.
+export function attachStewardBadge({
+  doc = globalThis.document,
+  getState = () => state,
+  adoptState = null,
+  storage = globalThis.localStorage,
+  fetchImpl = globalThis.fetch,
+  clock = () => Date.now(),
+  clipboard = globalThis.navigator?.clipboard,
+  refreshIncubatorProps = null,
+  onBadgeLinked = null,
+} = {}) {
+  const hatch = doc?.getElementById?.('btn-steward-badge');
+  const drawer = doc?.getElementById?.('steward-badge-drawer');
+  if (!hatch || !drawer) return null;
+
+  const copyHatch = doc.getElementById('btn-copy-steward-id');
+  const idField = doc.getElementById('input-steward-id');
+  const linkHatch = doc.getElementById('btn-link-steward-id');
+
+  let activeBadgeId = readStewardBadgeId(storage);
+  let lastFiledMs = 0;
+  let lastFiledPurse = null;
+
+  const announce = (unfolded) => hatch.setAttribute('aria-expanded', String(unfolded));
+  const foldDrawer = () => {
+    drawer.hidden = true;
+    announce(false);
+  };
+  const unfoldDrawer = () => {
+    drawer.hidden = false;
+    announce(true);
+  };
+
+  hatch.addEventListener('click', () => {
+    if (drawer.hidden) unfoldDrawer();
+    else foldDrawer();
+  });
+
+  // Escape folds the drawer the same way the egress hatches do
+  if (typeof doc.addEventListener === 'function') {
+    doc.addEventListener('keydown', (event) => {
+      if (event?.key === 'Escape') foldDrawer();
+    });
+  }
+
+  async function copyBadgeId() {
+    if (!activeBadgeId) {
+      reportStewardSync(
+        doc,
+        'no steward badge claimed on this device yet — type an id below and tap Link id',
+        'warn'
+      );
+      return false;
+    }
+    if (typeof clipboard?.writeText === 'function') {
+      try {
+        await clipboard.writeText(activeBadgeId);
+        reportStewardSync(doc, `badge ${activeBadgeId} copied — show it to your other device`, 'good');
+        return true;
+      } catch {
+        // the clipboard denied us; read the id out into the status line instead
+      }
+    }
+    reportStewardSync(doc, `badge ${activeBadgeId} — copy it by hand: ${activeBadgeId}`, 'info');
+    return false;
+  }
+
+  async function fileLedger({ nowMs = clock() } = {}) {
+    const ledger = getState();
+    if (!ledger || !activeBadgeId) return false;
+    const papers = stewardLedgerPapers(ledger, activeBadgeId, nowMs);
+    const filed = await postPlayerLedger(papers, { fetchImpl });
+    if (!filed.ok) {
+      reportStewardSync(doc, 'the steward relay is dark — this device keeps tending the ledger', 'warn');
+      return false;
+    }
+    lastFiledMs = nowMs;
+    lastFiledPurse = { capital: papers.capital, netWorth: papers.net_worth };
+    etchStewardShelf(STEWARD_BADGE_SHELF, JSON.stringify(papers), storage);
+    reportStewardSync(doc, `commons ledger filed for badge ${activeBadgeId}`, 'good');
+    return true;
+  }
+
+  // the heartbeat hook: file a shifted purse at most every 15 seconds, unless a
+  // parcel stake or an incubator tier-up demands the filing right now
+  async function syncPurse({ urgent = false, nowMs = clock() } = {}) {
+    const ledger = getState();
+    if (!ledger || !activeBadgeId) return false;
+    const purse = { capital: Number(ledger.capital) || 0, netWorth: Number(ledger.netWorth) || 0 };
+    const purseChanged =
+      !lastFiledPurse ||
+      purse.capital !== lastFiledPurse.capital ||
+      purse.netWorth !== lastFiledPurse.netWorth;
+    if (!stewardLedgerFilingDue({ nowMs, lastFiledMs, purseChanged, urgent })) return false;
+    return fileLedger({ nowMs });
+  }
+
+  async function linkStewardId(rawId) {
+    const badgeId = sanitizeStewardBadgeId(rawId ?? idField?.value);
+    if (!badgeId) {
+      reportStewardSync(
+        doc,
+        `a steward id needs at least six letters, digits, or hyphens — your badge stays ${activeBadgeId ?? 'unclaimed'}`,
+        'warn'
+      );
+      return false;
+    }
+
+    reportStewardSync(doc, `querying the steward relay for ${badgeId}…`, 'pending');
+    const packet = await fetchRemotePlayer(badgeId, { fetchImpl });
+    if (!packet.ok) {
+      // never overwrite the active badge on a 404 or a dark relay
+      reportStewardSync(
+        doc,
+        packet.notFound
+          ? `no ledger is filed under ${badgeId} — your badge stays ${activeBadgeId ?? 'unclaimed'}`
+          : `the steward relay is offline — your badge stays ${activeBadgeId ?? 'unclaimed'}`,
+        'warn'
+      );
+      return false;
+    }
+
+    const merged = reconcileStewardLedger(getState(), packet.player, { forceRemote: true });
+    activeBadgeId = badgeId;
+    stewardBadgeId = badgeId;
+    etchStewardShelf(PLAYER_ID_KEY, badgeId, storage);
+    etchStewardShelf(
+      STEWARD_BADGE_SHELF,
+      JSON.stringify(stewardLedgerPapers(merged, badgeId, clock())),
+      storage
+    );
+    adoptState?.(merged);
+    refreshIncubatorProps?.();
+    onBadgeLinked?.(badgeId);
+    lastFiledMs = clock();
+    lastFiledPurse = {
+      capital: Number(merged.capital) || 0,
+      netWorth: Number(merged.netWorth) || 0,
+    };
+    reportStewardSync(doc, `badge ${badgeId} linked — this device now tends that commons standing`, 'good');
+    return true;
+  }
+
+  copyHatch?.addEventListener('click', () => {
+    void copyBadgeId();
+  });
+  linkHatch?.addEventListener('click', () => {
+    void linkStewardId();
+  });
+
+  reportStewardSync(
+    doc,
+    activeBadgeId
+      ? `badge ${activeBadgeId} claimed on this device`
+      : 'no steward badge claimed on this device yet — type an id below and tap Link id',
+    'info'
+  );
+
+  return {
+    badgeId: () => activeBadgeId,
+    isOpen: () => !drawer.hidden,
+    open: unfoldDrawer,
+    close: foldDrawer,
+    toggle: () => (drawer.hidden ? unfoldDrawer() : foldDrawer()),
+    copyBadgeId,
+    linkStewardId,
+    fileLedger,
+    syncPurse,
+  };
+}
+
+// startup hydration: pull this badge's filed ledger, reconcile it against local
+// progress (never overwriting offline ground), and push the merged purse back
+// when this device was the one that led
+export async function hydrateStewardLedger({
+  doc = globalThis.document,
+  getState = () => state,
+  adoptState = null,
+  storage = globalThis.localStorage,
+  fetchImpl = globalThis.fetch,
+  clock = () => Date.now(),
+  badgeId,
+} = {}) {
+  const claimed = badgeId ?? readStewardBadgeId(storage);
+  const localLedger = getState();
+
+  if (!claimed) {
+    reportStewardSync(
+      doc,
+      'no steward badge claimed on this device yet — open the Steward Badge hatch to link one',
+      'info'
+    );
+    return { ok: false, reason: 'unclaimed', state: localLedger, ahead: false, filed: false };
+  }
+
+  const packet = await fetchRemotePlayer(claimed, { fetchImpl });
+  if (!packet.ok) {
+    reportStewardSync(
+      doc,
+      packet.notFound
+        ? `no ledger is filed under ${claimed} yet — this device keeps the ledger`
+        : 'the steward relay is offline — tending the commons from local progress',
+      'warn'
+    );
+    return { ok: false, reason: packet.notFound ? 'not-found' : 'offline', state: localLedger, ahead: false, filed: false };
+  }
+
+  const merged = reconcileStewardLedger(localLedger, packet.player, { forceRemote: false });
+  adoptState?.(merged);
+  etchStewardShelf(
+    STEWARD_BADGE_SHELF,
+    JSON.stringify(stewardLedgerPapers(merged, claimed, clock())),
+    storage
+  );
+
+  const ahead = localLedgerOutpacesFiling(localLedger, packet.player);
+  const filed = ahead
+    ? (await postPlayerLedger(stewardLedgerPapers(merged, claimed, clock()), { fetchImpl })).ok
+    : false;
+
+  reportStewardSync(
+    doc,
+    ahead
+      ? `badge ${claimed} hydrated — local progress led, so this device filed the ledger`
+      : `badge ${claimed} hydrated — the filed ledger leads, this device follows`,
+    'good'
+  );
+  return { ok: true, reason: 'hydrated', state: merged, ahead, filed };
+}
+
 // the steward's field rig: every HUD control, tray, and drawer harnessed once a
 // live console is aboard. Kept out of the module top level so the survey bench
 // can import the controller without tripping over absent DOM hardware.
-function rigCommonsConsole() {
+export function rigCommonsConsole() {
   globalThis.addEventListener('pointerdown', () => synth.unlock(), { once: true });
   attachMuteToggle();
 

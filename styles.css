@@ -364,3 +364,50 @@ html, body {
   .hud-readouts { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .build-tray { flex-direction: row; top: auto; bottom: 90px; left: 50%; transform: translateX(-50%); }
 }
+
+.steward-badge-btn {
+  min-height: 44px;
+  border-color: var(--accent-emerald);
+  color: var(--accent-emerald);
+}
+
+.steward-badge-drawer {
+  margin-top: 8px;
+  padding-top: calc(8px + env(safe-area-inset-top, 0px));
+  padding-right: 10px;
+  padding-bottom: 10px;
+  padding-left: 10px;
+  border-radius: 10px;
+  background: var(--bg-forest);
+  color: var(--ink-leaf);
+  border: 1px solid var(--glass-rim);
+}
+
+.steward-badge-row,
+.steward-link-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-top: 8px;
+}
+
+.steward-copy-btn {
+  min-height: 44px;
+  border-color: var(--accent-amber);
+  color: var(--accent-amber);
+}
+
+.steward-link-btn {
+  min-height: 44px;
+}
+
+.steward-link-row input {
+  min-height: 44px;
+  flex: 1 1 auto;
+}
+
+.steward-sync-status {
+  margin: 8px 0 0;
+  font-size: 0.78rem;
+  color: var(--ink-leaf);
+}

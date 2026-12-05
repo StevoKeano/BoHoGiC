@@ -5,6 +5,7 @@ import {
   computeMarketEfficiency,
   getPermitDelaySeconds,
   stepSimulationTick,
+  reconcileStewardLedger,
 } from '../src/sim-engine.js';
 
 const round = (x) => Math.round(x * 1000) / 1000;
@@ -428,4 +429,171 @@ test('incubator tier progresses at the netWorth thresholds', () => {
     );
     assert.ok(next.avatar.incubatorTier >= 1 && next.avatar.incubatorTier <= 5);
   }
+});
+
+// ---------------------------------------------------------------------------
+// reconcileStewardLedger — one steward standing across every device
+// ---------------------------------------------------------------------------
+
+const filedLedger = (overrides = {}) => ({
+  player_id: 'steward-77',
+  handle: 'motherra',
+  capital: 4200,
+  net_worth: 12000,
+  energy_surplus: 88.5,
+  incubator_tier: 5,
+  updated_ms: 1_700_000_000_000,
+  ...overrides,
+});
+
+test('reconcileStewardLedger hands back a plain copy when no remote ledger answers', () => {
+  const local = createInitialState();
+  local.capital = 900;
+  local.netWorth = 1400;
+
+  for (const absentee of [null, undefined]) {
+    const merged = reconcileStewardLedger(local, absentee);
+    assert.notStrictEqual(merged, local, 'the merge must hand back a fresh state object');
+    assert.deepEqual(merged, local, 'an absent ledger changes nothing');
+  }
+
+  assert.deepEqual(reconcileStewardLedger(local), local, 'the options bag may be omitted entirely');
+});
+
+test('reconcileStewardLedger force-imports another device purse, surplus, and tier', () => {
+  const local = createInitialState();
+  local.capital = 500;
+  local.netWorth = 500;
+
+  const merged = reconcileStewardLedger(local, filedLedger(), { forceRemote: true });
+
+  assert.equal(merged.capital, 4200, 'the imported purse should be adopted');
+  assert.equal(merged.netWorth, 12000, 'the imported net worth should be adopted');
+  assert.equal(merged.energySurplus, 88.5, 'the imported stored surplus should be adopted');
+  assert.equal(merged.avatar.incubatorTier, 4, '12000 net worth sits on the fourth charter rung');
+
+  assert.equal(local.capital, 500, 'the local ledger must never be mutated');
+  assert.equal(local.netWorth, 500, 'the local net worth must never be mutated');
+  assert.equal(local.avatar.incubatorTier, 1, 'the local avatar must never be mutated');
+  assert.notStrictEqual(merged.avatar, local.avatar, 'the merged avatar should be its own object');
+});
+
+test('the imported tier rides INCUBATOR_THRESHOLDS and clamps to the 1..5 ladder', () => {
+  const ladder = [
+    [-250, 1],
+    [0, 1],
+    [499, 1],
+    [500, 1],
+    [1500, 2],
+    [3999.5, 2],
+    [4000, 3],
+    [10000, 4],
+    [24999, 4],
+    [25000, 5],
+    [9_999_999, 5],
+  ];
+
+  for (const [netWorth, tier] of ladder) {
+    const merged = reconcileStewardLedger(
+      createInitialState(),
+      filedLedger({ net_worth: netWorth, capital: netWorth }),
+      { forceRemote: true }
+    );
+    assert.equal(
+      merged.avatar.incubatorTier,
+      tier,
+      `${netWorth} net worth should land on incubator tier ${tier}`
+    );
+    assert.ok(
+      merged.avatar.incubatorTier >= 1 && merged.avatar.incubatorTier <= 5,
+      'the imported tier must stay inside the 1..5 ladder'
+    );
+  }
+});
+
+test('the imported tier is computed, never trusted from the filed ledger shelf', () => {
+  const merged = reconcileStewardLedger(
+    createInitialState(),
+    filedLedger({ net_worth: 499, capital: 100, incubator_tier: 5 }),
+    { forceRemote: true }
+  );
+  assert.equal(merged.avatar.incubatorTier, 1, 'a thin purse cannot import a grand charter tier');
+});
+
+test('startup hydration keeps the fatter local purse so offline progress survives', () => {
+  const local = createInitialState();
+  local.capital = 8000;
+  local.netWorth = 20000;
+  local.energySurplus = 140;
+  local.avatar.incubatorTier = 4;
+
+  const stale = filedLedger({ capital: 500, net_worth: 500, energy_surplus: 5 });
+  const merged = reconcileStewardLedger(local, stale, { forceRemote: false });
+
+  assert.equal(merged.capital, 8000, 'a stale ledger must not claw back offline earnings');
+  assert.equal(merged.netWorth, 20000, 'the fatter net worth keeps the seat');
+  assert.equal(merged.energySurplus, 140, 'the local surplus out ranks the stale filing');
+  assert.equal(merged.avatar.incubatorTier, 4, 'the tier should track the surviving purse');
+});
+
+test('startup hydration adopts a ledger that is genuinely ahead', () => {
+  const local = createInitialState(); // 500 / 500 on the first rung
+  const merged = reconcileStewardLedger(local, filedLedger(), { forceRemote: false });
+
+  assert.equal(merged.capital, 4200, 'a filed ledger ahead of local progress is adopted');
+  assert.equal(merged.netWorth, 12000, 'adopted net worth should raise the standing');
+  assert.equal(merged.energySurplus, 88.5, 'the ahead filing carries the surplus too');
+  assert.equal(merged.avatar.incubatorTier, 4, 'the charter ladder follows the adopted purse');
+});
+
+test('startup hydration never files backwards across equal ledgers', () => {
+  const local = createInitialState();
+  local.capital = 4200;
+  local.netWorth = 12000;
+  local.energySurplus = 88.5;
+  local.avatar.incubatorTier = 4;
+
+  const merged = reconcileStewardLedger(local, filedLedger(), { forceRemote: false });
+
+  assert.deepEqual(
+    { capital: merged.capital, netWorth: merged.netWorth, energySurplus: merged.energySurplus },
+    { capital: 4200, netWorth: 12000, energySurplus: 88.5 },
+    'equal ledgers reconcile to a no-op so no device loses ground'
+  );
+  assert.equal(merged.avatar.incubatorTier, 4);
+});
+
+test('reconcileStewardLedger shrugs off muddled shelves and keeps local figures', () => {
+  const local = createInitialState();
+  local.capital = 1200;
+  local.netWorth = 6000;
+  local.avatar.incubatorTier = 3;
+
+  const muddled = filedLedger({ capital: 'lots', net_worth: null, energy_surplus: NaN });
+
+  const forced = reconcileStewardLedger(local, muddled, { forceRemote: true });
+  assert.equal(forced.capital, 1200, 'a non-numeric shelf cannot wipe the purse');
+  assert.equal(forced.netWorth, 6000, 'a null shelf cannot wipe the net worth');
+  assert.equal(forced.energySurplus, 0, 'an absent surplus lands on zero rather than NaN');
+  assert.equal(forced.avatar.incubatorTier, 3, 'the ladder follows the surviving purse');
+
+  const hydrated = reconcileStewardLedger(local, muddled, { forceRemote: false });
+  assert.equal(hydrated.netWorth, 6000, 'hydration never drags the ledger below local progress');
+  assert.equal(hydrated.avatar.incubatorTier, 3);
+});
+
+test('reconcileStewardLedger never mutates a frozen local state', () => {
+  const local = createInitialState();
+  local.capital = 700;
+  local.netWorth = 1500;
+  for (const shelf of [local, local.avatar, local.policies, local.parcels, local.npcBubbles]) {
+    Object.freeze(shelf);
+  }
+  const before = JSON.stringify(local);
+
+  const merged = reconcileStewardLedger(local, filedLedger(), { forceRemote: true });
+
+  assert.equal(JSON.stringify(local), before, 'the local ledger must be untouched');
+  assert.equal(merged.netWorth, 12000, 'the merged copy still carries the import');
+  assert.equal(merged.parcels, local.parcels, 'the copy stays shallow like { ...localState }');
 });

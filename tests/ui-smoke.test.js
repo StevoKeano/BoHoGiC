@@ -550,3 +550,465 @@ test('the acoustic damper hatch toggles the feedback workshop and lights its sta
   assert.equal(button.getAttribute('aria-pressed'), 'false', 'the damper should report itself unpressed again');
   assert.match(button.textContent, /Sound: On/, 'the damper label should show the audible state');
 });
+
+// --- Steward Badge: one commons ledger, every device -------------------------------
+
+const STEWARD_INSTRUMENT_IDS = [
+  'btn-steward-badge',
+  'steward-badge-drawer',
+  'btn-copy-steward-id',
+  'input-steward-id',
+  'btn-link-steward-id',
+  'steward-sync-status',
+];
+
+test('the HUD rigs a Steward Badge button beside a collapsible steward drawer', async () => {
+  const { status, body } = await probeFeed('/index.html');
+  assert.equal(status, 200, 'the console shell should still be served');
+  for (const instrument of STEWARD_INSTRUMENT_IDS) {
+    assert.ok(body.includes(`id="${instrument}"`), `the console shell is missing #${instrument}`);
+  }
+
+  assert.match(
+    body,
+    /<button[^>]*type="button"[^>]*id="btn-steward-badge"[^>]*aria-expanded="false"[^>]*aria-controls="steward-badge-drawer"/,
+    '#btn-steward-badge should advertise its collapsed state and control the drawer'
+  );
+
+  const drawerTag = /<[^>]*id="steward-badge-drawer"[^>]*>/.exec(body);
+  assert.ok(drawerTag, 'the steward drawer should be rigged in the console shell');
+  assert.match(drawerTag[0], /\bhidden\b/, 'the steward drawer should start collapsed');
+
+  assert.match(
+    body,
+    /<input[^>]*id="input-steward-id"[^>]*>/,
+    'the steward drawer should carry a #input-steward-id field'
+  );
+  assert.match(
+    body,
+    /<p[^>]*id="steward-sync-status"[^>]*role="status"[^>]*aria-live="polite"/,
+    'the steward sync readout should announce politely'
+  );
+});
+
+test('the steward badge canopy rides dark-emerald/amber tokens with 44px targets and safe-area clearance', async () => {
+  const { body } = await probeFeed('/styles.css');
+
+  const badgeBtn = stageBlock(body, '.steward-badge-btn');
+  assert.match(badgeBtn, /min-height:\s*44px/, 'the badge hatch should be a 44px touch target');
+  assert.match(badgeBtn, /var\(--accent-emerald\)/, 'the badge hatch should light emerald');
+
+  const drawer = stageBlock(body, '.steward-badge-drawer');
+  assert.match(
+    drawer,
+    /env\(safe-area-inset-top\)/,
+    'the steward drawer should clear the iPad Safari notch'
+  );
+  assert.match(drawer, /var\(--bg-forest\)/, 'the drawer should sit on the dark forest canopy');
+  assert.match(drawer, /var\(--ink-leaf\)/, 'the drawer copy should stay legible on the dark canopy');
+
+  for (const selector of ['.steward-copy-btn', '.steward-link-btn', '.steward-link-row input']) {
+    const rule = stageBlock(body, selector);
+    assert.match(rule, /min-height:\s*44px/, `${selector} should be a 44px touch target`);
+  }
+  assert.match(stageBlock(body, '.steward-copy-btn'), /var\(--accent-amber\)/, 'the copy hatch should light amber');
+});
+
+test('the console controller imports in Node with no DOM globals and exposes the steward relays', async () => {
+  assert.equal(globalThis.document, undefined, 'these assertions run without a DOM');
+  const app = await import('../src/app.js');
+  for (const relay of [
+    'sanitizeStewardBadgeId',
+    'stewardLedgerPapers',
+    'stewardLedgerFilingDue',
+    'localLedgerOutpacesFiling',
+    'attachStewardBadge',
+    'hydrateStewardLedger',
+    'rigCommonsConsole',
+  ]) {
+    assert.equal(typeof app[relay], 'function', `src/app.js should export ${relay}`);
+  }
+});
+
+test('the steward id charter takes at least six alphanumeric or hyphen characters', async () => {
+  const app = await import('../src/app.js');
+  assert.equal(app.sanitizeStewardBadgeId('steward-77'), 'steward-77');
+  assert.equal(app.sanitizeStewardBadgeId('  Motherra-9  '), 'Motherra-9', 'the id should be trimmed');
+  assert.equal(app.sanitizeStewardBadgeId('abcdef'), 'abcdef', 'exactly six characters is legal');
+  assert.equal(app.sanitizeStewardBadgeId('abcde'), null, 'five characters is too short to file');
+  assert.equal(app.sanitizeStewardBadgeId('motherra!'), null, 'punctuation cannot ride a steward id');
+  assert.equal(app.sanitizeStewardBadgeId('motherra two'), null, 'spaces cannot ride a steward id');
+  assert.equal(app.sanitizeStewardBadgeId(''), null, 'an empty id cannot be filed');
+  assert.equal(app.sanitizeStewardBadgeId('   '), null, 'whitespace is not a steward id');
+  assert.equal(app.sanitizeStewardBadgeId(null), null, 'a null id is not a steward id');
+});
+
+function forgeVault(initial = {}) {
+  const shelf = new Map(Object.entries(initial));
+  return {
+    getItem: (key) => (shelf.has(key) ? shelf.get(key) : null),
+    setItem: (key, value) => shelf.set(key, String(value)),
+    removeItem: (key) => shelf.delete(key),
+    peekAll: () => Object.fromEntries(shelf),
+  };
+}
+
+function forgeStewardBench({ activeBadgeId = null } = {}) {
+  const benchElements = {};
+  const keydownHandlers = [];
+  const make = (id, extra = {}) => {
+    const listeners = {};
+    const attributes = {};
+    const el = {
+      id,
+      hidden: false,
+      value: '',
+      textContent: '',
+      dataset: {},
+      setAttribute: (name, value) => {
+        attributes[name] = String(value);
+      },
+      getAttribute: (name) => attributes[name] ?? null,
+      addEventListener: (type, handler) => {
+        (listeners[type] ??= []).push(handler);
+      },
+      fire: (type, event = {}) => {
+        for (const handler of listeners[type] ?? []) handler(event);
+      },
+      ...extra,
+    };
+    return el;
+  };
+
+  benchElements['btn-steward-badge'] = make('btn-steward-badge');
+  benchElements['steward-badge-drawer'] = make('steward-badge-drawer', { hidden: true });
+  benchElements['btn-copy-steward-id'] = make('btn-copy-steward-id');
+  benchElements['input-steward-id'] = make('input-steward-id');
+  benchElements['btn-link-steward-id'] = make('btn-link-steward-id');
+  benchElements['steward-sync-status'] = make('steward-sync-status');
+
+  const doc = {
+    body: { dataset: { mode: 'map' } },
+    getElementById: (id) => benchElements[id] ?? null,
+    addEventListener: (type, handler) => {
+      if (type === 'keydown') keydownHandlers.push(handler);
+    },
+    pressEscape: () => {
+      for (const handler of keydownHandlers) handler({ key: 'Escape' });
+    },
+    elements: benchElements,
+  };
+
+  const filings = { badge: [], ledger: [] };
+  const transport = async (endpoint, init = {}) => {
+    if (init.method === 'POST') {
+      filings.ledger.push(JSON.parse(init.body ?? '{}'));
+      return { ok: true, status: 200, json: async () => ({ player: JSON.parse(init.body ?? '{}') }) };
+    }
+    const wanted = /player_id=([^&]*)/.exec(endpoint)?.[1] ?? '';
+    const badgeId = decodeURIComponent(wanted);
+    filings.badge.push(badgeId);
+    if (badgeId === 'ghost-badge') {
+      return { ok: false, status: 404, json: async () => ({ error: 'no ledger filed under that badge' }) };
+    }
+    if (badgeId === 'dark-relay') throw new Error('relay unreachable');
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        player: {
+          player_id: badgeId,
+          capital: 4200,
+          net_worth: 12000,
+          energy_surplus: 88.5,
+          incubator_tier: 4,
+          updated_ms: 1_700_000_000_000,
+        },
+      }),
+    };
+  };
+
+  const vault = forgeVault(activeBadgeId ? { bohogic_player_id: activeBadgeId } : {});
+  return { doc, transport, filings, vault, keydownHandlers };
+}
+
+test('the steward badge hatch folds the drawer open and shut, and Escape closes it', async () => {
+  const app = await import('../src/app.js');
+  const bench = forgeStewardBench({ activeBadgeId: 'steward-77' });
+  const controller = app.attachStewardBadge({
+    doc: bench.doc,
+    getState: () => null,
+    storage: bench.vault,
+    fetchImpl: bench.transport,
+  });
+
+  assert.ok(controller, 'the steward badge should wire up on a rigged console');
+  const drawer = bench.doc.elements['steward-badge-drawer'];
+  const hatch = bench.doc.elements['btn-steward-badge'];
+
+  assert.equal(controller.badgeId(), 'steward-77', 'the active badge should be read from local storage');
+  assert.equal(drawer.hidden, true, 'the steward drawer starts collapsed');
+  assert.equal(hatch.getAttribute('aria-expanded'), 'false', 'the hatch starts announcing collapsed');
+
+  hatch.fire('click');
+  assert.equal(drawer.hidden, false, 'tapping the hatch should unfold the steward drawer');
+  assert.equal(hatch.getAttribute('aria-expanded'), 'true', 'the hatch should announce the unfolded drawer');
+
+  hatch.fire('click');
+  assert.equal(drawer.hidden, true, 'a second tap should fold the drawer away');
+
+  hatch.fire('click');
+  bench.doc.pressEscape();
+  assert.equal(drawer.hidden, true, 'Escape should fold the steward drawer away');
+  assert.equal(hatch.getAttribute('aria-expanded'), 'false', 'Escape should reset the hatch announcement');
+
+  controller.open();
+  assert.equal(drawer.hidden, false, 'the controller should be able to unfold the drawer');
+  controller.close();
+  assert.equal(drawer.hidden, true, 'the controller should be able to fold the drawer');
+});
+
+test('the copy hatch files the active steward id onto the clipboard, and says so when the clipboard is dark', async () => {
+  const app = await import('../src/app.js');
+  const bench = forgeStewardBench({ activeBadgeId: 'steward-77' });
+  const copied = [];
+  const controller = app.attachStewardBadge({
+    doc: bench.doc,
+    getState: () => null,
+    storage: bench.vault,
+    fetchImpl: bench.transport,
+    clipboard: { writeText: async (text) => copied.push(text) },
+  });
+
+  await controller.copyBadgeId();
+  assert.deepEqual(copied, ['steward-77'], 'the active steward id should reach the clipboard');
+  assert.match(bench.doc.elements['steward-sync-status'].textContent, /steward-77/, 'the readout should confirm the copy');
+
+  const unclaimed = forgeStewardBench();
+  const quietController = app.attachStewardBadge({
+    doc: unclaimed.doc,
+    getState: () => null,
+    storage: unclaimed.vault,
+    fetchImpl: unclaimed.transport,
+  });
+  const filed = await quietController.copyBadgeId();
+  assert.equal(filed, false, 'there is nothing to copy before a badge is claimed');
+  assert.match(unclaimed.doc.elements['steward-sync-status'].textContent, /claim|link/i, 'the readout should point the steward at claiming a badge');
+});
+
+test('linking another device badge imports its purse, files the id, and refreshes the HUD', async () => {
+  const app = await import('../src/app.js');
+  const { createInitialState } = await import('../src/sim-engine.js');
+  const bench = forgeStewardBench({ activeBadgeId: 'steward-77' });
+
+  let localState = createInitialState();
+  const adopted = [];
+  let incubatorProps = 0;
+  const controller = app.attachStewardBadge({
+    doc: bench.doc,
+    getState: () => localState,
+    adoptState: (next) => {
+      localState = next;
+      adopted.push(next);
+    },
+    storage: bench.vault,
+    fetchImpl: bench.transport,
+    refreshIncubatorProps: () => (incubatorProps += 1),
+  });
+
+  bench.doc.elements['input-steward-id'].value = '  newcomer-12  ';
+  const linked = await controller.linkStewardId();
+
+  assert.equal(linked, true, 'a filed ledger should link cleanly');
+  assert.deepEqual(bench.filings.badge, ['newcomer-12'], 'the relay should be queried for the typed badge');
+  assert.equal(bench.vault.getItem('bohogic_player_id'), 'newcomer-12', 'the linked id should be remembered');
+
+  assert.equal(adopted.length, 1, 'the merged ledger should be handed back to the console');
+  assert.equal(localState.capital, 4200, 'forceRemote reconciliation adopts the imported purse');
+  assert.equal(localState.netWorth, 12000, 'the imported net worth should raise the standing');
+  assert.equal(localState.energySurplus, 88.5, 'the imported stored surplus should land on the ledger');
+  assert.equal(localState.avatar.incubatorTier, 4, 'the incubator ladder should follow the imported purse');
+  assert.equal(incubatorProps, 1, 'the 3D incubator props should be re-cut after the import');
+
+  const ledgerShelf = JSON.parse(bench.vault.getItem('bohogic:steward-badge') ?? 'null');
+  assert.ok(ledgerShelf, 'the imported ledger should be persisted locally');
+  assert.equal(ledgerShelf.player_id, 'newcomer-12');
+  assert.equal(ledgerShelf.net_worth, 12000);
+  assert.match(bench.doc.elements['steward-sync-status'].textContent, /newcomer-12/, 'the readout should confirm the new badge');
+});
+
+test('an unknown badge or a thin id draws a warning without overwriting the active steward id', async () => {
+  const app = await import('../src/app.js');
+  const { createInitialState } = await import('../src/sim-engine.js');
+  const bench = forgeStewardBench({ activeBadgeId: 'steward-77' });
+
+  let localState = createInitialState();
+  const controller = app.attachStewardBadge({
+    doc: bench.doc,
+    getState: () => localState,
+    adoptState: (next) => (localState = next),
+    storage: bench.vault,
+    fetchImpl: bench.transport,
+  });
+
+  bench.doc.elements['input-steward-id'].value = 'short';
+  assert.equal(await controller.linkStewardId(), false, 'a five-character id should be refused');
+  assert.equal(bench.filings.badge.length, 0, 'a refused id should never reach the relay');
+  assert.match(bench.doc.elements['steward-sync-status'].textContent, /six|at least/i, 'the readout should explain the charter');
+
+  bench.doc.elements['input-steward-id'].value = 'ghost-badge';
+  assert.equal(await controller.linkStewardId(), false, 'an unknown badge should not link');
+  assert.deepEqual(bench.filings.badge, ['ghost-badge'], 'the unknown badge should still be queried');
+  assert.equal(bench.vault.getItem('bohogic_player_id'), 'steward-77', 'a 404 must not overwrite the active badge');
+  assert.match(bench.doc.elements['steward-sync-status'].textContent, /ghost-badge/, 'the readout should name the badge it could not find');
+
+  bench.doc.elements['input-steward-id'].value = 'dark-relay';
+  assert.equal(await controller.linkStewardId(), false, 'a dark relay should not link');
+  assert.equal(bench.vault.getItem('bohogic_player_id'), 'steward-77', 'an offline relay must not overwrite the active badge');
+  assert.equal(localState.capital, 500, 'a failed link must not touch the local purse');
+});
+
+test('the steward ledger filing throttles to 15 seconds unless a stake or tier-up forces it', async () => {
+  const app = await import('../src/app.js');
+
+  assert.equal(
+    app.stewardLedgerFilingDue({ nowMs: 100_000, lastFiledMs: 90_000, purseChanged: true }),
+    false,
+    'a purse shift inside the throttle window should wait'
+  );
+  assert.equal(
+    app.stewardLedgerFilingDue({ nowMs: 115_000, lastFiledMs: 100_000, purseChanged: true }),
+    true,
+    'the filing window opens at exactly 15 seconds'
+  );
+  assert.equal(
+    app.stewardLedgerFilingDue({ nowMs: 900_000, lastFiledMs: 100_000, purseChanged: false }),
+    false,
+    'an unchanged purse has nothing to file'
+  );
+  assert.equal(
+    app.stewardLedgerFilingDue({ nowMs: 100_001, lastFiledMs: 100_000, purseChanged: true, urgent: true }),
+    true,
+    'a parcel stake or incubator tier-up files immediately'
+  );
+  assert.equal(
+    app.stewardLedgerFilingDue({ nowMs: 100_001, lastFiledMs: 0, purseChanged: false, urgent: true }),
+    false,
+    'an urgent nudge still needs a purse that moved'
+  );
+
+  const { createInitialState } = await import('../src/sim-engine.js');
+  const bench = forgeStewardBench({ activeBadgeId: 'steward-77' });
+  let localState = createInitialState();
+  let clockNow = 1_000_000;
+  const controller = app.attachStewardBadge({
+    doc: bench.doc,
+    getState: () => localState,
+    adoptState: (next) => (localState = next),
+    storage: bench.vault,
+    fetchImpl: bench.transport,
+    clock: () => clockNow,
+  });
+
+  assert.equal(await controller.syncPurse(), true, 'the first purse should be filed');
+  assert.equal(bench.filings.ledger.length, 1);
+  assert.equal(bench.filings.ledger[0].player_id, 'steward-77', 'the filing should carry the badge id');
+  assert.equal(bench.filings.ledger[0].capital, 500);
+  assert.equal(bench.filings.ledger[0].net_worth, 500);
+  assert.equal(bench.filings.ledger[0].incubator_tier, 1);
+
+  clockNow += 5_000;
+  localState = { ...localState, capital: 640, netWorth: 900 };
+  assert.equal(await controller.syncPurse(), false, 'a purse shift inside 15s should hold the filing');
+  assert.equal(bench.filings.ledger.length, 1, 'no extra filing should reach the relay');
+
+  clockNow += 10_000;
+  assert.equal(await controller.syncPurse(), true, 'the filing window should open past 15s');
+  assert.equal(bench.filings.ledger.length, 2);
+  assert.equal(bench.filings.ledger[1].capital, 640);
+
+  clockNow += 1_000;
+  localState = { ...localState, capital: 490, netWorth: 12_400 };
+  assert.equal(await controller.syncPurse({ urgent: true }), true, 'a tier-up should file at once');
+  assert.equal(bench.filings.ledger.length, 3);
+  assert.equal(bench.filings.ledger[2].incubator_tier, 4, 'the filing should carry the ladder rung');
+
+  clockNow += 1_000;
+  assert.equal(await controller.syncPurse(), false, 'an idle tick should file nothing');
+});
+
+test('startup hydration adopts an ahead ledger and files back when local progress leads', async () => {
+  const app = await import('../src/app.js');
+  const { createInitialState } = await import('../src/sim-engine.js');
+
+  // the filed ledger is ahead: hydrate, persist, and do not file backwards
+  const ahead = forgeStewardBench({ activeBadgeId: 'steward-77' });
+  let aheadState = createInitialState();
+  const aheadAdopted = [];
+  const hydrated = await app.hydrateStewardLedger({
+    doc: ahead.doc,
+    getState: () => aheadState,
+    adoptState: (next) => {
+      aheadState = next;
+      aheadAdopted.push(next);
+    },
+    storage: ahead.vault,
+    fetchImpl: ahead.transport,
+  });
+
+  assert.equal(hydrated.ok, true, 'the relay answer should hydrate the console');
+  assert.equal(hydrated.ahead, false, 'local progress did not lead');
+  assert.equal(hydrated.filed, false, 'an ahead ledger must not be filed back down');
+  assert.equal(aheadAdopted.length, 1, 'the hydrated ledger should reach the console HUD');
+  assert.equal(aheadState.netWorth, 12000, 'the ahead filing should raise the local standing');
+  assert.equal(ahead.filings.ledger.length, 0, 'no ledger should be POSTed when local progress trails');
+  assert.match(ahead.doc.elements['steward-sync-status'].textContent, /steward-77/, 'the readout should name the badge');
+
+  // local progress is ahead: the merged ledger should be filed back to the relay
+  const leading = forgeStewardBench({ activeBadgeId: 'steward-77' });
+  let leadingState = createInitialState();
+  leadingState = { ...leadingState, capital: 9000, netWorth: 30000, avatar: { ...leadingState.avatar, incubatorTier: 5 } };
+  const leadingHydration = await app.hydrateStewardLedger({
+    doc: leading.doc,
+    getState: () => leadingState,
+    adoptState: () => {},
+    storage: leading.vault,
+    fetchImpl: leading.transport,
+  });
+
+  assert.equal(leadingHydration.ahead, true, 'the local purse out ranks the filed ledger');
+  assert.equal(leadingHydration.filed, true, 'the ahead local ledger should be pushed back');
+  assert.equal(leading.filings.ledger.length, 1, 'exactly one ledger should be filed');
+  assert.equal(leading.filings.ledger[0].net_worth, 30000, 'the filed net worth should be the local figure');
+  assert.equal(leading.filings.ledger[0].incubator_tier, 5);
+
+  // no badge claimed yet: stay local and say so
+  const unclaimed = forgeStewardBench();
+  const quiet = await app.hydrateStewardLedger({
+    doc: unclaimed.doc,
+    getState: () => createInitialState(),
+    adoptState: () => {
+      throw new Error('nothing should be adopted without a badge');
+    },
+    storage: unclaimed.vault,
+    fetchImpl: unclaimed.transport,
+  });
+  assert.equal(quiet.ok, false, 'an unclaimed badge cannot be hydrated');
+  assert.equal(unclaimed.filings.badge.length, 0, 'no relay query should fly without a badge');
+  assert.match(unclaimed.doc.elements['steward-sync-status'].textContent, /badge|link/i, 'the readout should invite the steward to claim a badge');
+
+  // relay offline: keep local progress and warn
+  const dark = forgeStewardBench({ activeBadgeId: 'dark-relay' });
+  let darkState = createInitialState();
+  darkState = { ...darkState, capital: 777, netWorth: 777 };
+  const offline = await app.hydrateStewardLedger({
+    doc: dark.doc,
+    getState: () => darkState,
+    adoptState: (next) => (darkState = next),
+    storage: dark.vault,
+    fetchImpl: dark.transport,
+  });
+  assert.equal(offline.ok, false, 'a dark relay should not hydrate');
+  assert.equal(darkState.capital, 777, 'offline progress must stay intact');
+  assert.match(dark.doc.elements['steward-sync-status'].textContent, /offline|dark/i, 'the readout should admit the relay is dark');
+});

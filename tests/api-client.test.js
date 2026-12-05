@@ -7,8 +7,11 @@ import {
   fetchParcelElevation,
   reverseGeocodeSector,
   EDGE_API_BASE,
+  EDGE_BASE_URL,
   fetchRemoteSector,
+  fetchRemotePlayer,
   postParcelClaim,
+  postPlayerLedger,
   fetchSectorLeaderboard,
 } from '../src/api-client.js';
 
@@ -666,4 +669,156 @@ test('fetchSectorLeaderboard degrades to an offline empty board when the edge re
   ]);
   const ranking = await fetchSectorLeaderboard(CLAIMED_SECTOR, { fetchImpl });
   assert.deepEqual(ranking, { sector_id: CLAIMED_SECTOR, leaderboard: [], offline: true });
+});
+
+// --- steward badge relay (cross-device commons ledger, milestone 2) ---------------
+
+const FILED_LEDGER = {
+  player_id: 'steward-42',
+  handle: 'mosspunk',
+  capital: 1840.25,
+  net_worth: 3120.5,
+  incubator_tier: 3,
+  energy_surplus: 88.5,
+  last_lat: 30.355,
+  last_lon: -97.975,
+  updated_ms: 1751000000000,
+};
+
+const PLAYER_RULE = (body = { player: FILED_LEDGER }, status = 200) => ({
+  fragment: EDGE_RELAY_FRAGMENT,
+  reply: relayAnswer(body, status),
+});
+
+test('the badge relay shares one charter post with the sector relays', () => {
+  assert.equal(EDGE_BASE_URL, EDGE_API_BASE);
+});
+
+test('fetchRemotePlayer knocks on the edge ledger post with the badge id url-encoded', async () => {
+  const { fetchImpl, log } = makeRelayLog([PLAYER_RULE()]);
+  const reading = await fetchRemotePlayer('steward-42', { fetchImpl });
+  assert.equal(log.length, 1);
+  assert.equal(log[0].url, `${EDGE_BASE_URL}/api/player?player_id=steward-42`);
+  assert.equal(log[0].init.method, 'GET');
+});
+
+test('fetchRemotePlayer encodes unruly badge ids and honors a custom charter post', async () => {
+  const { fetchImpl, log } = makeRelayLog([
+    {
+      fragment: 'custom-post.example',
+      reply: relayAnswer({ player: { ...FILED_LEDGER, player_id: 'dock 9/omega' } }),
+    },
+  ]);
+  await fetchRemotePlayer('dock 9/omega', { fetchImpl, baseUrl: 'https://custom-post.example' });
+  assert.equal(log[0].url, 'https://custom-post.example/api/player?player_id=dock%209%2Fomega');
+});
+
+test('fetchRemotePlayer hands back the filed player on a 200 ledger read', async () => {
+  const { fetchImpl } = makeRelayLog([PLAYER_RULE()]);
+  const reading = await fetchRemotePlayer('steward-42', { fetchImpl });
+  assert.equal(reading.ok, true);
+  assert.ok(!reading.notFound);
+  assert.ok(!reading.offline);
+  assert.deepEqual(reading.player, FILED_LEDGER);
+});
+
+test('fetchRemotePlayer flags a missing ledger shelf as notFound on 404', async () => {
+  const { fetchImpl } = makeRelayLog([
+    PLAYER_RULE({ error: 'Steward record not found', player_id: 'steward-ghost' }, 404),
+  ]);
+  const reading = await fetchRemotePlayer('steward-ghost', { fetchImpl });
+  assert.equal(reading.ok, false);
+  assert.equal(reading.notFound, true);
+  assert.ok(reading.player === undefined || reading.player === null);
+});
+
+test('fetchRemotePlayer degrades to offline on 5xx, a dark wire, and a missing wire', async () => {
+  const rebuke = await fetchRemotePlayer('steward-42', {
+    fetchImpl: makeRelayLog([PLAYER_RULE({ error: 'relay fault' }, 500)]).fetchImpl,
+  });
+  assert.deepEqual(rebuke, { ok: false, offline: true });
+
+  const dark = await fetchRemotePlayer('steward-42', { fetchImpl: makeRelayLog([]).fetchImpl });
+  assert.deepEqual(dark, { ok: false, offline: true });
+
+  const noWire = await fetchRemotePlayer('steward-42', { fetchImpl: null });
+  assert.deepEqual(noWire, { ok: false, offline: true });
+});
+
+test('fetchRemotePlayer reads a mangled ledger packet as offline, never a phantom player', async () => {
+  const emptyHull = await fetchRemotePlayer('steward-42', {
+    fetchImpl: makeRelayLog([PLAYER_RULE({ ok: true })]).fetchImpl,
+  });
+  assert.equal(emptyHull.ok, false);
+  assert.ok(emptyHull.offline === true || emptyHull.notFound === true);
+  assert.ok(emptyHull.player === undefined || emptyHull.player === null);
+
+  const tornPacket = await fetchRemotePlayer('steward-42', {
+    fetchImpl: async () => ({ ok: true, status: 200, json: null }),
+  });
+  assert.equal(tornPacket.ok, false);
+  assert.equal(tornPacket.player ?? null, null);
+});
+
+test('postPlayerLedger files the purse papers as a json packet and reads the stamped ledger back', async () => {
+  const papers = {
+    player_id: 'steward-42',
+    handle: 'mosspunk',
+    capital: 1840.25,
+    net_worth: 3120.5,
+    incubator_tier: 3,
+    energy_surplus: 88.5,
+    last_lat: 30.355,
+    last_lon: -97.975,
+  };
+  const { fetchImpl, log } = makeRelayLog([PLAYER_RULE({ ok: true, player: FILED_LEDGER })]);
+  const receipt = await postPlayerLedger(papers, { fetchImpl });
+  assert.equal(log.length, 1);
+  assert.equal(log[0].url, `${EDGE_BASE_URL}/api/player`);
+  assert.equal(log[0].init.method, 'POST');
+  assert.equal(log[0].init.headers['Content-Type'], 'application/json');
+  assert.deepEqual(JSON.parse(log[0].init.body), papers);
+  assert.equal(receipt.ok, true);
+  assert.deepEqual(receipt.player, FILED_LEDGER);
+});
+
+test('postPlayerLedger shrugs off an edge rebuke without throwing', async () => {
+  for (const status of [400, 404, 422, 500, 503]) {
+    const receipt = await postPlayerLedger(
+      { player_id: 'steward-42', capital: 1, net_worth: 2 },
+      { fetchImpl: makeRelayLog([PLAYER_RULE({ error: 'the relay stumbled' }, status)]).fetchImpl }
+    );
+    assert.equal(receipt.ok, false, `status ${status} must not read as a filed ledger`);
+    assert.equal(receipt.offline, true, `status ${status} must read as offline`);
+  }
+});
+
+test('postPlayerLedger shrugs off a dark wire and a missing wire without throwing', async () => {
+  const dark = await postPlayerLedger(
+    { player_id: 'steward-42', capital: 1, net_worth: 2 },
+    { fetchImpl: makeRelayLog([]).fetchImpl }
+  );
+  assert.deepEqual(dark, { ok: false, offline: true });
+
+  const noWire = await postPlayerLedger(
+    { player_id: 'steward-42', capital: 1, net_worth: 2 },
+    { fetchImpl: null }
+  );
+  assert.deepEqual(noWire, { ok: false, offline: true });
+});
+
+test('the badge relay stays silent instead of throwing when the packet body is torn', async () => {
+  const reading = await fetchRemotePlayer('steward-42', {
+    fetchImpl: async () => {
+      throw new TypeError('body used already for: /api/player');
+    },
+  });
+  assert.deepEqual(reading, { ok: false, offline: true });
+
+  const receipt = await postPlayerLedger({ player_id: 'steward-42' }, {
+    fetchImpl: async () => {
+      throw new TypeError('body used already for: /api/player');
+    },
+  });
+  assert.deepEqual(receipt, { ok: false, offline: true });
 });

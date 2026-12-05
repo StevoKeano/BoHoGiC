@@ -41,6 +41,19 @@
       </div>
     </dl>
     <button type="button" class="hud-btn" id="btn-mute-audio" aria-pressed="false">Sound: On</button>
+    <button type="button" class="hud-btn steward-badge-btn" id="btn-steward-badge" aria-expanded="false" aria-controls="steward-badge-drawer">Steward Badge</button>
+    <section id="steward-badge-drawer" class="steward-badge-drawer" aria-label="Steward Badge Sync" hidden>
+      <div class="steward-badge-row">
+        <span id="steward-badge-id" class="steward-badge-id">unlinked</span>
+        <button type="button" class="hud-btn steward-copy-btn" id="btn-copy-steward-id">Copy ID</button>
+      </div>
+      <div class="steward-link-row">
+        <label for="input-steward-id" class="sr-only">Steward Badge ID</label>
+        <input id="input-steward-id" type="text" placeholder="Enter Steward Badge ID" autocomplete="off" />
+        <button type="button" class="hud-btn steward-link-btn" id="btn-link-steward-id">Link Badge</button>
+      </div>
+      <p id="steward-sync-status" class="steward-sync-status" role="status" aria-live="polite">Ready</p>
+    </section>
   </header>
 
   <!-- domain mode switcher -->

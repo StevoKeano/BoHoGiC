@@ -933,6 +933,7 @@ export function attachStewardBadge({
   const hatch = doc?.getElementById?.('btn-steward-badge');
   const drawer = doc?.getElementById?.('steward-badge-drawer');
   if (!hatch || !drawer) return null;
+  hatch.setAttribute?.('aria-expanded', 'false');
 
   const copyHatch = doc.getElementById('btn-copy-steward-id');
   const idField = doc.getElementById('input-steward-id');

@@ -419,3 +419,92 @@ html, body {
   font-size: 0.78rem;
   color: var(--ink-leaf);
 }
+
+/* --- commons field guide ------------------------------------------------------------- */
+
+.hud-topline {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.hud-help-btn {
+  min-width: 44px;
+  min-height: 44px;
+  border-radius: 999px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border-color: var(--glass-rim);
+  background: var(--glass-hull);
+  color: var(--accent-amber);
+  font-size: 1.25rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.hud-help-btn[aria-expanded="true"] {
+  border-color: var(--accent-amber);
+  background: var(--accent-amber);
+  color: var(--bg-forest);
+}
+
+.commons-help-panel {
+  position: fixed;
+  inset: calc(16px + env(safe-area-inset-top)) 12px calc(84px + env(safe-area-inset-bottom));
+  margin: auto;
+  width: min(560px, calc(100vw - 24px));
+  max-height: calc(100dvh - 112px);
+  z-index: 70;
+  overflow-y: auto;
+  border: 1px solid var(--glass-rim);
+  border-radius: var(--panel-radius);
+  background: color-mix(in srgb, var(--bg-forest) 94%, transparent);
+  color: var(--ink-leaf);
+  box-shadow: 0 22px 64px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(10px) saturate(1.1);
+  padding: calc(16px + env(safe-area-inset-top, 0px)) 16px 16px;
+}
+
+.commons-help-panel[hidden] { display: none; }
+
+.help-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+
+.help-head h2 {
+  margin: 0;
+  font-size: 0.95rem;
+  color: var(--accent-amber);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.help-close-btn {
+  min-height: 44px;
+}
+
+.help-list {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+}
+
+.help-list dt {
+  margin: 0 0 3px;
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  color: var(--accent-emerald);
+}
+
+.help-list dd {
+  margin: 0;
+  font-size: 0.78rem;
+  line-height: 1.35;
+  color: var(--ink-leaf);
+}

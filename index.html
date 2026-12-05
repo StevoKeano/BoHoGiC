@@ -17,7 +17,18 @@
 
   <!-- canopy HUD: the commons vitals -->
   <header class="hud-panel" id="hud">
-    <h1 class="hud-title">BoHoGiC</h1>
+    <div class="hud-topline">
+      <h1 class="hud-title">BoHoGiC</h1>
+      <button
+        type="button"
+        class="hud-btn hud-help-btn"
+        id="btn-commons-help"
+        aria-label="Open commons help"
+        aria-expanded="false"
+        aria-controls="commons-help-panel"
+        title="Open the commons field guide"
+      >ⓘ</button>
+    </div>
     <dl class="hud-readouts">
       <div class="hud-cell">
         <dt>Net Worth</dt>
@@ -142,6 +153,72 @@
       </dl>
     </div>
   </aside>
+
+  <!-- commons field guide: every HUD readout, hatch, and map action in one place -->
+  <section id="commons-help-panel" class="commons-help-panel" role="dialog" aria-modal="true" aria-labelledby="commons-help-title" hidden>
+    <div class="help-head">
+      <h2 id="commons-help-title">Commons Field Guide</h2>
+      <button type="button" class="hud-btn help-close-btn" id="btn-close-commons-help" aria-label="Close commons help">Close</button>
+    </div>
+    <p>
+      Open this guide anytime with the i-in-a-circle help hatch. It maps each HUD entry,
+      hatch, and Commons Compact dial to the action that manages or enhances it.
+    </p>
+    <dl class="help-list">
+      <div class="help-row">
+        <dt>Net Worth</dt>
+        <dd>High-water mark of capital plus harvest-node value. Keep Passive Cashflow positive, stake productive parcels, and raise nodes whose output repays their cost.</dd>
+      </div>
+      <div class="help-row">
+        <dt>Passive Cashflow</dt>
+        <dd>Revenue earned by harvest nodes each simulation tick. Enhance it with Solar Arrays, Hydro-Farms, and Makerspaces on staked parcels; keep Commons Compact strictness low enough that Market Efficiency stays high.</dd>
+      </div>
+      <div class="help-row">
+        <dt>Stored Energy</dt>
+        <dd>Current surplus and maximum storage. Battery Banks raise capacity by 100 kWh each; Solar Arrays and Hydro-Farms improve harvest; if supply drops below demand, brownouts can still drain stored energy.</dd>
+      </div>
+      <div class="help-row">
+        <dt>Grid Status</dt>
+        <dd>OPERATIONAL or BROWNOUT. Manage it by raising supply, trimming Price Cap Strictness before it triggers brownouts, and watching whether added nodes create more demand than they produce.</dd>
+      </div>
+      <div class="help-row">
+        <dt>Staked Assets</dt>
+        <dd>Your claimed parcels, Battery Banks, and total storage. Tap Stake Parcel ($150), tap the Radar Map, then select a blueprint and tap again to raise nodes. With Battery Bank selected, one map tap can stake and raise the bank together.</dd>
+      </div>
+      <div class="help-row">
+        <dt>Sky &amp; Breeze</dt>
+        <dd>Weather relay readout for temperature, sun, sky share, and wind. It drives solar and wind yield; enhance it by choosing exposed sectors, using Dev Walk to survey nearby terrain, and placing Hydro-Farms where breeze is strong.</dd>
+      </div>
+      <div class="help-row">
+        <dt>Sound</dt>
+        <dd>Acoustic signals for harvest, brownouts, permit friction, and incubator tier-ups. Use the HUD Sound hatch to mute or wake the feedback workshop.</dd>
+      </div>
+      <div class="help-row">
+        <dt>Steward Badge</dt>
+        <dd>Cross-device commons standing. Open the hatch, type a steward ID, Link Badge, then Copy ID to carry capital, Net Worth, surplus, and incubator tier between devices.</dd>
+      </div>
+      <div class="help-row">
+        <dt>Build Tray</dt>
+        <dd>Solar Array ($200), Battery Bank ($220), Hydro-Farm ($420), Makerspace ($520). Select one, then tap your staked parcel. If Stake Parcel is armed, one map tap stakes and raises the selected blueprint.</dd>
+      </div>
+      <div class="help-row">
+        <dt>Commons Compact</dt>
+        <dd>Policy drawer with Price Cap Strictness, Permit Strictness, and Redistribution Levy. High price caps can brownout, high permits add delay, and levies above 18% can trigger capital flight from high-tier workshops.</dd>
+      </div>
+      <div class="help-row">
+        <dt>Dev Walk</dt>
+        <dd>Manual survey controls: N, S, E, W, and recenter. Use it to move the steward without waiting for GPS while staking parcels and checking nearby sectors.</dd>
+      </div>
+      <div class="help-row">
+        <dt>Maker Incubator</dt>
+        <dd>Net Worth milestones at $500, $1,500, $4,000, $10,000, and $25,000 raise incubator tier. Keep Passive Cashflow rising to unlock higher rungs.</dd>
+      </div>
+      <div class="help-row">
+        <dt>AR Scanner</dt>
+        <dd>Overlay nearby harvest stock through the camera when the browser grants access. Return to Radar Map when done.</dd>
+      </div>
+    </dl>
+  </section>
 
   <script src="https://cdn.jsdelivr.net/npm/maplibre-gl@5/dist/maplibre-gl.js" onerror="this.onerror=null;this.src='https://unpkg.com/maplibre-gl@5/dist/maplibre-gl.js'"></script>
   <script type="module" src="./src/app.js"></script>

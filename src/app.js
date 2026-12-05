@@ -1005,6 +1005,46 @@ export function attachMuteToggle({ doc = globalThis.document, audioWorkshop = sy
   });
 }
 
+// commons field guide: an i-in-a-circle HUD hatch for the readouts, build tray,
+// policies, and map actions. The panel ships hidden in the console shell so the
+// survey bench can inspect it without waking a modal overlay in Node.
+export function attachCommonsHelp({ doc = globalThis.document } = {}) {
+  const hatch = doc?.getElementById?.('btn-commons-help');
+  const panel = doc?.getElementById?.('commons-help-panel');
+  if (!hatch || !panel) return null;
+
+  hatch.setAttribute?.('aria-expanded', 'false');
+
+  const announce = (open) => hatch.setAttribute('aria-expanded', String(open));
+  const closeGuide = () => {
+    panel.hidden = true;
+    announce(false);
+  };
+  const openGuide = () => {
+    panel.hidden = false;
+    announce(true);
+  };
+  const toggleGuide = () => (panel.hidden ? openGuide() : closeGuide());
+
+  hatch.addEventListener('click', toggleGuide);
+
+  const closeHatch = doc.getElementById?.('btn-close-commons-help');
+  closeHatch?.addEventListener?.('click', closeGuide);
+
+  if (typeof doc.addEventListener === 'function') {
+    doc.addEventListener('keydown', (event) => {
+      if (event?.key === 'Escape') closeGuide();
+    });
+  }
+
+  return {
+    isOpen: () => !panel.hidden,
+    open: openGuide,
+    close: closeGuide,
+    toggle: toggleGuide,
+  };
+}
+
 // --- steward badge: one commons standing, every device ---------------------------------
 //
 // The edge commons ledger files a purse per steward id — capital, net worth, stored
@@ -1334,6 +1374,7 @@ export async function hydrateStewardLedger({
 export function rigCommonsConsole() {
   globalThis.addEventListener('pointerdown', () => synth.unlock(), { once: true });
   attachMuteToggle();
+  attachCommonsHelp();
 
   document.getElementById('btn-dev-walk').addEventListener('click', () => {
     const pad = document.getElementById('dev-dpad');

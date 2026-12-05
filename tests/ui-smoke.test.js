@@ -62,6 +62,9 @@ const REQUIRED_INSTRUMENT_IDS = [
   'hud-grid-status',
   'hud-weather',
   'btn-mute-audio',
+  'btn-commons-help',
+  'commons-help-panel',
+  'btn-close-commons-help',
   'btn-dev-walk',
   'dev-dpad',
   'policy-drawer',
@@ -553,6 +556,147 @@ test('the acoustic damper hatch toggles the feedback workshop and lights its sta
   assert.equal(workshop.muted, false, 'a second tap should wake the feedback workshop');
   assert.equal(button.getAttribute('aria-pressed'), 'false', 'the damper should report itself unpressed again');
   assert.match(button.textContent, /Sound: On/, 'the damper label should show the audible state');
+});
+
+// --- commons field guide: the i-in-a-circle HUD explainer ----------------------------
+
+const COMMONS_HELP_COPY_MARKS = [
+  'Commons Field Guide',
+  'Net Worth',
+  'Passive Cashflow',
+  'Stored Energy',
+  'Grid Status',
+  'Staked Assets',
+  'Sky &amp; Breeze',
+  'Sound',
+  'Steward Badge',
+  'Solar Array',
+  'Battery Bank',
+  'Hydro-Farm',
+  'Makerspace',
+  'Stake Parcel',
+  'Commons Compact',
+  'Dev Walk',
+  'Incubator',
+  'AR Scanner',
+  'map tap',
+  'tap the Radar Map',
+  '100 kWh',
+];
+
+test('the HUD carries an i-in-a-circle field guide hatch beside a hidden help panel', async () => {
+  const { status, body } = await probeFeed('/index.html');
+  assert.equal(status, 200, 'the console shell should be served');
+
+  assert.match(
+    body,
+    /<button[^>]*id="btn-commons-help"[^>]*aria-expanded="false"[^>]*aria-controls="commons-help-panel"/,
+    'the HUD should carry an #btn-commons-help help hatch that controls the panel'
+  );
+  assert.ok(
+    body.includes('Open commons help') && body.includes('>ⓘ</button>'),
+    'the help hatch should expose an i-in-a-circle affordance and an accessible label'
+  );
+
+  const panelTag = /<section[^>]*id="commons-help-panel"[^>]*>/.exec(body);
+  assert.ok(panelTag, 'the console shell should rig #commons-help-panel');
+  assert.match(panelTag[0], /\brole="dialog"/, 'the field guide should be a dialog');
+  assert.match(panelTag[0], /\baria-modal="true"/, 'the field guide should announce modal semantics');
+  assert.match(panelTag[0], /\bhidden\b/, 'the field guide should start closed');
+
+  assert.ok(
+    body.includes('<button type="button" class="hud-btn help-close-btn" id="btn-close-commons-help" aria-label="Close commons help">Close</button>'),
+    'the field guide should carry a close hatch'
+  );
+
+  for (const mark of COMMONS_HELP_COPY_MARKS) {
+    assert.ok(body.includes(mark), `the commons field guide is missing "${mark}"`);
+  }
+});
+
+test('the commons help hatch opens and closes the field guide panel', async () => {
+  const app = await import('../src/app.js');
+  assert.equal(typeof app.attachCommonsHelp, 'function', 'the console should expose attachCommonsHelp');
+
+  const benchElements = {};
+  const make = (id, extra = {}) => {
+    const listeners = {};
+    const attributes = {};
+    const el = {
+      id,
+      hidden: false,
+      textContent: '',
+      setAttribute: (name, value) => {
+        attributes[name] = String(value);
+      },
+      getAttribute: (name) => attributes[name] ?? null,
+      addEventListener: (type, handler) => {
+        (listeners[type] ??= []).push(handler);
+      },
+      fire: (type, event = {}) => {
+        for (const handler of listeners[type] ?? []) handler(event);
+      },
+      ...extra,
+    };
+    return el;
+  };
+
+  benchElements['btn-commons-help'] = make('btn-commons-help');
+  benchElements['commons-help-panel'] = make('commons-help-panel', { hidden: true });
+  benchElements['btn-close-commons-help'] = make('btn-close-commons-help');
+
+  const doc = {
+    getElementById: (id) => benchElements[id] ?? null,
+    elements: benchElements,
+  };
+
+  const guide = app.attachCommonsHelp({ doc });
+  assert.ok(guide, 'the help hatch should wire up on a rigged console');
+
+  const hatch = benchElements['btn-commons-help'];
+  const panel = benchElements['commons-help-panel'];
+
+  assert.equal(panel.hidden, true, 'the field guide starts closed');
+  assert.equal(hatch.getAttribute('aria-expanded'), 'false', 'the hatch starts announcing closed');
+
+  hatch.fire('click');
+  assert.equal(panel.hidden, false, 'tapping the hatch should open the field guide');
+  assert.equal(hatch.getAttribute('aria-expanded'), 'true', 'the hatch should announce the open guide');
+  assert.equal(guide.isOpen(), true, 'the controller should report the guide open');
+
+  hatch.fire('click');
+  assert.equal(panel.hidden, true, 'a second hatch tap should close the guide');
+  assert.equal(hatch.getAttribute('aria-expanded'), 'false', 'the hatch should announce the closed guide');
+
+  hatch.fire('click');
+  benchElements['btn-close-commons-help'].fire('click');
+  assert.equal(panel.hidden, true, 'the close hatch should fold the guide away');
+
+  hatch.fire('click');
+  guide.close();
+  assert.equal(panel.hidden, true, 'the controller close path should fold the guide away');
+});
+
+test('the commons help hatch and field guide ride canopy tokens as large touch targets', async () => {
+  const { body } = await probeFeed('/styles.css');
+
+  const hatch = stageBlock(body, '.hud-help-btn');
+  assert.match(hatch, /min-width:\s*44px/, 'the help hatch should be a 44px touch target');
+  assert.match(hatch, /min-height:\s*44px/, 'the help hatch should be a 44px touch target');
+  assert.match(hatch, /border-radius:\s*999px/, 'the help hatch should read as a circle');
+  assert.match(hatch, /var\(--accent-amber\)/, 'the help hatch should light amber');
+
+  const panel = stageBlock(body, '.commons-help-panel');
+  assert.match(panel, /position:\s*fixed/, 'the field guide should float above the commons');
+  assert.match(panel, /z-index:\s*70/, 'the field guide should sit above the HUD and mode switcher');
+  assert.match(panel, /var\(--bg-forest\)/, 'the field guide should sit on the dark forest canopy');
+  assert.match(panel, /var\(--ink-leaf\)/, 'the field guide copy should stay legible on the dark canopy');
+  assert.match(panel, /env\(safe-area-inset-top\)/, 'the field guide should clear the iPad Safari notch');
+});
+
+test('the commons console rig harnesses the help hatch', async () => {
+  const { body } = await probeFeed('/src/app.js');
+  assert.ok(body.includes('attachCommonsHelp();'), 'rigCommonsConsole should wake the help hatch');
 });
 
 // --- Steward Badge: one commons ledger, every device -------------------------------

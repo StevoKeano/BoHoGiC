@@ -508,3 +508,104 @@ html, body {
   line-height: 1.35;
   color: var(--ink-leaf);
 }
+
+/* --- commons welcome: mutual-aid framing + policy-dial tour --------------------------- */
+
+.commons-welcome-modal {
+  position: fixed;
+  inset: calc(16px + env(safe-area-inset-top)) 12px calc(84px + env(safe-area-inset-bottom));
+  margin: auto;
+  width: min(520px, calc(100vw - 24px));
+  max-height: calc(100dvh - 112px);
+  z-index: 75;
+  overflow-y: auto;
+  border: 1px solid var(--glass-rim);
+  border-radius: var(--panel-radius);
+  background: color-mix(in srgb, var(--bg-forest) 95%, transparent);
+  color: var(--ink-leaf);
+  box-shadow: 0 22px 64px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(10px) saturate(1.1);
+  padding: calc(16px + env(safe-area-inset-top, 0px)) 16px 16px;
+}
+
+.commons-welcome-modal[hidden] { display: none; }
+
+.welcome-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+
+.welcome-head h2 {
+  margin: 0;
+  font-size: 0.95rem;
+  color: var(--accent-amber);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.welcome-close-btn { min-height: 44px; }
+
+.welcome-lede,
+.welcome-lab {
+  margin: 0 0 10px;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  color: var(--ink-leaf);
+}
+
+.welcome-lede { color: var(--accent-emerald); font-weight: 600; }
+
+.welcome-lab-btn {
+  min-height: 44px;
+  border-color: var(--accent-emerald);
+  color: var(--accent-emerald);
+}
+
+/* --- policy lab: one-tap presets + live cause-and-effect telemetry --------------------- */
+
+.policy-lab { margin: 0 0 16px; }
+
+.policy-lab-title {
+  margin: 0 0 4px;
+  font-size: 0.72rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--accent-amber);
+}
+
+.policy-lab-hint {
+  margin: 0 0 8px;
+  font-size: 0.7rem;
+  line-height: 1.35;
+  color: var(--ink-mist);
+}
+
+.policy-preset {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  margin-bottom: 6px;
+  text-align: left;
+  border-color: var(--glass-rim);
+  color: var(--ink-leaf);
+}
+
+.policy-preset.is-active {
+  border-color: var(--accent-amber);
+  background: var(--accent-amber);
+  color: var(--bg-forest);
+}
+
+.policy-impact-readout {
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--glass-rim);
+  background: color-mix(in srgb, var(--bg-forest) 60%, transparent);
+  font-size: 0.72rem;
+  line-height: 1.4;
+  color: var(--ink-leaf);
+}

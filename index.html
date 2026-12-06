@@ -125,6 +125,34 @@
       Commons Compact
     </button>
     <div class="drawer-body">
+      <div class="policy-lab" id="policy-lab">
+        <h3 class="policy-lab-title">Policy Lab</h3>
+        <p class="policy-lab-hint">
+          One tap sets all three dials so you can compare neighborhood rulebooks and watch
+          the meters answer. Try one, walk the grid, then move the dials by hand.
+        </p>
+        <button
+          type="button"
+          class="hud-btn policy-preset"
+          id="preset-command-equity"
+          data-preset="command-equity"
+          title="Strict price caps, heavy permitting, and a high sharing levy"
+        >Command &amp; Equity</button>
+        <button
+          type="button"
+          class="hud-btn policy-preset"
+          id="preset-mixed-commons"
+          data-preset="mixed-commons"
+          title="Moderate regulation and balanced sharing"
+        >Mixed Commons</button>
+        <button
+          type="button"
+          class="hud-btn policy-preset"
+          id="preset-open-homestead"
+          data-preset="open-homestead"
+          title="Uncapped market pricing, streamlined permitting, low redistribution"
+        >Open Homestead &amp; Voluntary Exchange</button>
+      </div>
       <label class="policy-slider" for="slider-price-cap">
         <span>Price Cap Strictness</span>
         <input type="range" id="slider-price-cap" min="0" max="100" value="0" step="1">
@@ -151,8 +179,40 @@
           <dd id="readout-capital-flight">stable</dd>
         </div>
       </dl>
+      <p id="policy-impact-readout" class="policy-impact-readout" role="status" aria-live="polite">
+        With the dials at rest the neighborhood trades loose — crews raise banks and arrays
+        quickly, so watch Stored Energy and Passive Cashflow climb.
+      </p>
     </div>
   </aside>
+
+  <!-- commons welcome: mutual aid first, then a walking tour of the policy dials -->
+  <section
+    id="commons-welcome-modal"
+    class="commons-welcome-modal"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="commons-welcome-title"
+    hidden
+  >
+    <div class="welcome-head">
+      <h2 id="commons-welcome-title">Welcome to the Commons</h2>
+      <button type="button" class="hud-btn welcome-close-btn" id="btn-commons-welcome-close" aria-label="Close the welcome and start tending">Start tending</button>
+    </div>
+    <p class="welcome-lede">
+      Build a resilient neighborhood commons together. Stake a parcel, raise a solar array
+      or battery bank, and share the harvest — every steward keeps the grid humming,
+      and everyone starts with the same $500 purse and an open invitation.
+    </p>
+    <p class="welcome-lab">
+      Curious how different neighborhood rules play out? The Commons Compact drawer carries
+      three one-tap Policy Lab presets — Command &amp; Equity, Mixed Commons, and Open
+      Homestead &amp; Voluntary Exchange. Tap one, keep tending, and watch Grid Status,
+      Stored Energy, Passive Cashflow, and Net Worth answer back. No lectures here: the
+      meters do the talking, and the dials are always yours to move.
+    </p>
+    <button type="button" class="hud-btn welcome-lab-btn" id="btn-commons-welcome-lab">Open the Policy Lab</button>
+  </section>
 
   <!-- commons field guide: every HUD readout, hatch, and map action in one place -->
   <section id="commons-help-panel" class="commons-help-panel" role="dialog" aria-modal="true" aria-labelledby="commons-help-title" hidden>
@@ -165,6 +225,10 @@
       hatch, and Commons Compact dial to the action that manages or enhances it.
     </p>
     <dl class="help-list">
+      <div class="help-row">
+        <dt>Commons &amp; Mutual Aid</dt>
+        <dd>The point of the commons: build a resilient neighborhood commons together. Staked parcels repay their builders, harvest nodes power their neighbors, and the Commons Compact presets let you experiment with community and market levers side by side — the meters, not the copy, do the persuading.</dd>
+      </div>
       <div class="help-row">
         <dt>Net Worth</dt>
         <dd>High-water mark of capital plus harvest-node value. Keep Passive Cashflow positive, stake productive parcels, and raise nodes whose output repays their cost.</dd>
@@ -203,7 +267,11 @@
       </div>
       <div class="help-row">
         <dt>Commons Compact</dt>
-        <dd>Policy drawer with Price Cap Strictness, Permit Strictness, and Redistribution Levy. High price caps can brownout, high permits add delay, and levies above 18% can trigger capital flight from high-tier workshops.</dd>
+        <dd>Policy drawer with Price Cap Strictness, Permit Strictness, and Redistribution Levy, plus three one-tap Policy Lab presets: Command &amp; Equity, Mixed Commons, and Open Homestead &amp; Voluntary Exchange. High price caps can brownout, high permits add delay, and levies above 18% can trigger capital flight from high-tier workshops; loose dials let crews raise Battery Banks and Solar Arrays fast. The live policy-impact note spells out what your current settings are doing, and map tap costs stay the same whichever rulebook you pick.</dd>
+      </div>
+      <div class="help-row">
+        <dt>Policy Lab presets</dt>
+        <dd>Tap a preset in the Commons Compact drawer to set all three dials at once, then watch Grid Status, Stored Energy, Passive Cashflow, and Net Worth respond. Command &amp; Equity shows scarcity pressure — queued builds and draining storage; Mixed Commons trades steadiness for capped growth; Open Homestead &amp; Voluntary Exchange shows rapid deployment, brimming banks, and resilient grid operations. Move any slider by hand afterwards and the presets step aside.</dd>
       </div>
       <div class="help-row">
         <dt>Dev Walk</dt>

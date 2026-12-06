@@ -55,6 +55,41 @@ const NODE_BLUEPRINTS = {
 
 const BATTERY_BANK_CAPACITY_KWH = 100;
 
+// --- policy lab presets: three neighborhood rulebooks, one tap each -------------------
+// Each preset only moves the three Commons Compact dials — the sim engine's own
+// feedback loops (price-ceiling brownouts, permit queues, levy-driven capital
+// flight, auto-build crews) do the demonstrating.
+export const POLICY_PRESETS = Object.freeze([
+  Object.freeze({
+    id: 'command-equity',
+    label: 'Command & Equity',
+    blurb: 'Strict price caps, heavy permitting, and a high sharing levy.',
+    policies: Object.freeze({ priceCapStrictness: 0.8, permitStrictness: 0.7, redistributionRate: 0.45 }),
+  }),
+  Object.freeze({
+    id: 'mixed-commons',
+    label: 'Mixed Commons',
+    blurb: 'Moderate regulation and balanced sharing.',
+    policies: Object.freeze({ priceCapStrictness: 0.3, permitStrictness: 0.25, redistributionRate: 0.15 }),
+  }),
+  Object.freeze({
+    id: 'open-homestead',
+    label: 'Open Homestead & Voluntary Exchange',
+    blurb: 'Uncapped market pricing, streamlined permitting, low redistribution.',
+    policies: Object.freeze({ priceCapStrictness: 0, permitStrictness: 0, redistributionRate: 0.05 }),
+  }),
+]);
+
+const POLICY_SLIDER_IDS = Object.freeze({
+  priceCapStrictness: 'slider-price-cap',
+  permitStrictness: 'slider-permit',
+  redistributionRate: 'slider-redistribution',
+});
+
+const LAFFER_FLIGHT_LEVY = 0.18;
+const PRICE_CAP_BITE = 0.4;
+const PERMIT_FREE_STRICTNESS = 0.05;
+
 const RESOURCE_HUES = {
   biomass: '#7fae7a',
   high_voltage_salvage: '#f2b134',
@@ -782,6 +817,56 @@ export function releaseCitizenChatter({
   }
 }
 
+// policy-driven citizen reactions: shortages, blackouts, permit queues, exodus
+// rumors, and surplus booms read straight off the steward's current dials. These
+// ride alongside the engine's own bubbles so the neighborhood reacts to whichever
+// rulebook the steward is testing in the Policy Lab.
+export function composePolicyChatter(stewardState = state) {
+  const policies = stewardState.policies ?? {};
+  const priceCap = policies.priceCapStrictness ?? 0;
+  const levy = policies.redistributionRate ?? 0;
+  const stored = Math.max(0, Math.round(stewardState.energyStored ?? 0));
+  const capacity = Math.max(0, stewardState.energyCapacity ?? 0);
+  const share = capacity > 0 ? stored / capacity : 1;
+  const permitDelay = stewardState.permitDelaySeconds ?? getPermitDelaySeconds(policies);
+  const tieredWorkshops = (stewardState.parcels ?? []).reduce(
+    (sum, parcel) => sum + (parcel.nodes ?? []).filter((node) => node.tier >= 2).length,
+    0
+  );
+
+  const bubbles = [];
+  if (stewardState.gridStatus === 'BROWNOUT') {
+    bubbles.push(
+      'The lights are sagging — the price ceiling is throttling supply. Ease the cap and the grid steadies.'
+    );
+  } else if (capacity > 0 && share <= 0.15) {
+    bubbles.push(
+      `Batteries read ${stored} of ${capacity} kWh — a storage drought. Banks go up fastest with light permits.`
+    );
+  }
+  if (permitDelay > 0) {
+    bubbles.push(
+      `New builds wait ${permitDelay}s in the permit queue — streamlined paperwork lets crews raise banks and arrays sooner.`
+    );
+  }
+  if (levy > LAFFER_FLIGHT_LEVY && tieredWorkshops > 0) {
+    bubbles.push(
+      'Word on the lane: high-tier workshops are packing up — levies past 18% make the benches walk.'
+    );
+  }
+  if (
+    stewardState.gridStatus !== 'BROWNOUT' &&
+    share >= 0.6 &&
+    priceCap <= 0.15 &&
+    (stewardState.passiveCashflowDelta ?? 0) > 0
+  ) {
+    bubbles.push(
+      'Storage is brimming and the build crews are busy — voluntary exchange keeps the commons humming.'
+    );
+  }
+  return bubbles;
+}
+
 // --- the heartbeat: one simulation tick per second ------------------------------------------------------
 
 function simulationTick() {
@@ -789,7 +874,7 @@ function simulationTick() {
   const previous = state;
   state = stepSimulationTick(state, weather);
   soundingTheSignals(previous, state);
-  releaseCitizenChatter();
+  releaseCitizenChatter({ bubbles: [...(state.npcBubbles ?? []), ...composePolicyChatter(state)] });
   renderAll();
   saveLedger(state);
   // the badge relay files a shifted purse on its 15s throttle, and right away
@@ -830,7 +915,7 @@ export function soundingTheSignals(previous, next, { synth: workshop = synth } =
 // --- commons compact (policy drawer) ---------------------------------------------------------------------
 // the drawer toggle and policy sliders are harnessed in rigCommonsConsole()
 
-function renderPolicyReadouts({ doc = globalThis.document, stewardState = state } = {}) {
+export function renderPolicyReadouts({ doc = globalThis.document, stewardState = state } = {}) {
   if (!doc || !stewardState) return;
 
   const policies = stewardState.policies ?? {};
@@ -847,12 +932,188 @@ function renderPolicyReadouts({ doc = globalThis.document, stewardState = state 
     (sum, parcel) => sum + (parcel.nodes ?? []).filter((node) => node.tier >= 2).length,
     0
   );
-  const flightRisk = (policies.redistributionRate ?? 0) > 0.18 && tieredWorkshops > 0;
+  const flightRisk = (policies.redistributionRate ?? 0) > LAFFER_FLIGHT_LEVY && tieredWorkshops > 0;
   const flightReadout = doc.getElementById('readout-capital-flight');
   if (flightReadout) {
     flightReadout.textContent = flightRisk ? 'makerspace exodus risk' : 'stable';
     flightReadout.classList?.toggle('is-flight-risk', flightRisk);
   }
+
+  const impact = doc.getElementById('policy-impact-readout');
+  if (impact) impact.textContent = describePolicyImpact(stewardState);
+}
+
+// plain-language cause and effect for the Commons Compact drawer: why the current
+// dials are easing or squeezing builds, storage, and cashflow. Descriptive, not
+// prescriptive — the meters carry the argument, the note just reads them aloud.
+export function describePolicyImpact(stewardState = state) {
+  const policies = stewardState.policies ?? {};
+  const priceCap = policies.priceCapStrictness ?? 0;
+  const permitStrictness = policies.permitStrictness ?? 0;
+  const levy = policies.redistributionRate ?? 0;
+  const efficiency = computeMarketEfficiency(policies);
+
+  const stored = Math.max(0, Math.round(stewardState.energyStored ?? 0));
+  const capacity = Math.max(0, stewardState.energyCapacity ?? 0);
+  const share = capacity > 0 ? stored / capacity : 1;
+  const permitDelay = getPermitDelaySeconds(policies);
+
+  const lines = [];
+  if (priceCap > PRICE_CAP_BITE) {
+    lines.push(
+      `Price ceilings at ${Math.round(priceCap * 100)}% bite past the supply line — expect brownouts, drained banks, and stalled new builds.`
+    );
+  } else if (priceCap > 0.15) {
+    lines.push(`Mild price caps shave market efficiency to ${Math.round(efficiency * 100)}% — harvest income dips a little.`);
+  }
+  if (permitDelay > 0) {
+    lines.push(`Permit strictness queues every new build behind ~${permitDelay}s of paperwork — arrays and banks rise slower.`);
+  }
+  if (levy > LAFFER_FLIGHT_LEVY) {
+    lines.push(
+      `A ${Math.round(levy * 100)}% levy rides past 18%: high-tier workshops thin out and some migrate — that is capital flight in the meters.`
+    );
+  }
+  if (priceCap <= 0.15 && permitStrictness <= PERMIT_FREE_STRICTNESS && levy <= LAFFER_FLIGHT_LEVY) {
+    lines.push(
+      `Caps off, permits streamlined, levy at ${Math.round(levy * 100)}% — efficiency near ${Math.round(efficiency * 100)}%, so crews deploy battery banks and solar arrays fast.`
+    );
+  }
+  if (capacity > 0 && share < 0.25) {
+    lines.push(`Stored Energy runs thin at ${stored} of ${capacity} kWh — trim the price cap or raise Battery Banks before the grid sags.`);
+  } else if (capacity > 0 && share > 0.6) {
+    lines.push(`Storage is brimming at ${stored} of ${capacity} kWh — the commons has room to grow.`);
+  }
+  return lines.join(' ') || 'The dials sit loose — watch Passive Cashflow climb as the crews build.';
+}
+
+// one-tap policy preset: set the three dials, light the matching preset hatch, and
+// repaint the drawer readouts so the sim's next tick carries the experiment forward.
+export function applyPolicyPreset(presetId, { doc = globalThis.document, stewardState = state } = {}) {
+  const preset = POLICY_PRESETS.find((candidate) => candidate.id === presetId);
+  if (!preset) return null;
+
+  stewardState.policies = { ...(stewardState.policies ?? {}), ...preset.policies };
+
+  if (doc) {
+    for (const [policyKey, sliderId] of Object.entries(POLICY_SLIDER_IDS)) {
+      const slider = doc.getElementById?.(sliderId);
+      if (slider) slider.value = String(Math.round((preset.policies[policyKey] ?? 0) * 100));
+    }
+    for (const button of doc.querySelectorAll?.('.policy-preset[data-preset]') ?? []) {
+      button.classList?.toggle('is-active', button.dataset?.preset === preset.id);
+    }
+  }
+
+  renderPolicyReadouts({ doc, stewardState });
+  saveLedger(stewardState);
+  return preset;
+}
+
+// harness the Policy Lab presets and the three sliders onto the drawer; sliders stay
+// fully manual, and nudging one steps the preset lighting aside.
+export function attachPolicyLab({ doc = globalThis.document, getState = () => state } = {}) {
+  if (!doc) return null;
+  const drawer = doc.getElementById?.('policy-drawer');
+  if (!drawer) return null;
+
+  const policiesOf = () => {
+    const stewardState = getState();
+    stewardState.policies = stewardState.policies ?? {};
+    return stewardState.policies;
+  };
+  const dimPresets = () => {
+    for (const button of doc.querySelectorAll?.('.policy-preset[data-preset]') ?? []) {
+      button.classList?.remove('is-active');
+    }
+  };
+
+  for (const [policyKey, sliderId] of Object.entries(POLICY_SLIDER_IDS)) {
+    doc.getElementById?.(sliderId)?.addEventListener?.('input', (event) => {
+      policiesOf()[policyKey] = Number(event.target.value) / 100;
+      dimPresets();
+      renderPolicyReadouts({ doc, stewardState: getState() });
+    });
+  }
+
+  for (const button of doc.querySelectorAll?.('.policy-preset[data-preset]') ?? []) {
+    button.addEventListener?.('click', () => {
+      applyPolicyPreset(button.dataset?.preset, { doc, stewardState: getState() });
+    });
+  }
+
+  // boot paint: hydrate the dials from the filed ledger, light a matching preset hatch,
+  // and read the telemetry aloud so the drawer speaks before the first tap.
+  const bootPolicies = policiesOf();
+  for (const [policyKey, sliderId] of Object.entries(POLICY_SLIDER_IDS)) {
+    const slider = doc.getElementById?.(sliderId);
+    if (slider && typeof bootPolicies[policyKey] === 'number') {
+      slider.value = String(Math.round(bootPolicies[policyKey] * 100));
+    }
+  }
+  const matchingPreset = POLICY_PRESETS.find((preset) =>
+    Object.entries(preset.policies).every(
+      ([policyKey, value]) => Math.abs((bootPolicies[policyKey] ?? 0) - value) < 0.001
+    )
+  );
+  for (const button of doc.querySelectorAll?.('.policy-preset[data-preset]') ?? []) {
+    button.classList?.toggle('is-active', Boolean(matchingPreset) && button.dataset?.preset === matchingPreset.id);
+  }
+  renderPolicyReadouts({ doc, stewardState: getState() });
+
+  return { apply: (presetId) => applyPolicyPreset(presetId, { doc, stewardState: getState() }) };
+}
+
+// --- welcome modal: mutual-aid framing, then the policy-dial tour ----------------------
+
+const WELCOME_SEEN_KEY = 'bohogic:welcome-seen';
+
+// show the commons welcome once per device; the lab hatch unfolds the Commons Compact
+// drawer so the three presets are one tap away. Every path is vault/DOM guarded.
+export function attachCommonsWelcome({
+  doc = globalThis.document,
+  storage = globalThis.localStorage,
+  onOpenPolicyLab = null,
+} = {}) {
+  const modal = doc?.getElementById?.('commons-welcome-modal');
+  if (!modal) return null;
+
+  let seen = false;
+  try {
+    seen = Boolean(storage?.getItem?.(WELCOME_SEEN_KEY));
+  } catch {
+    seen = false;
+  }
+  if (!seen) modal.hidden = false;
+
+  const dismiss = () => {
+    modal.hidden = true;
+    try {
+      storage?.setItem?.(WELCOME_SEEN_KEY, '1');
+    } catch {
+      // a dark vault just means the welcome rides along next visit too
+    }
+  };
+
+  doc.getElementById?.('btn-commons-welcome-close')?.addEventListener?.('click', dismiss);
+  doc.getElementById?.('btn-commons-welcome-lab')?.addEventListener?.('click', () => {
+    dismiss();
+    if (typeof onOpenPolicyLab === 'function') {
+      onOpenPolicyLab();
+      return;
+    }
+    const drawer = doc.getElementById?.('policy-drawer');
+    drawer?.classList?.remove('is-collapsed');
+    doc.getElementById?.('btn-policy-toggle')?.setAttribute?.('aria-expanded', 'true');
+  });
+
+  return {
+    isOpen: () => !modal.hidden,
+    open: () => {
+      modal.hidden = false;
+    },
+    close: dismiss,
+  };
 }
 
 // --- incubator bay ---------------------------------------------------------------------------------------
@@ -1382,6 +1643,7 @@ export function rigCommonsConsole() {
   globalThis.addEventListener('pointerdown', () => synth.unlock(), { once: true });
   attachMuteToggle();
   attachCommonsHelp();
+  attachCommonsWelcome();
 
   document.getElementById('btn-dev-walk').addEventListener('click', () => {
     const pad = document.getElementById('dev-dpad');
@@ -1419,20 +1681,9 @@ export function rigCommonsConsole() {
     document.getElementById('btn-policy-toggle').setAttribute('aria-expanded', String(expanded));
   });
 
-  document.getElementById('slider-price-cap').addEventListener('input', (event) => {
-    state.policies.priceCapStrictness = Number(event.target.value) / 100;
-    renderPolicyReadouts();
-  });
-
-  document.getElementById('slider-permit').addEventListener('input', (event) => {
-    state.policies.permitStrictness = Number(event.target.value) / 100;
-    renderPolicyReadouts();
-  });
-
-  document.getElementById('slider-redistribution').addEventListener('input', (event) => {
-    state.policies.redistributionRate = Number(event.target.value) / 100;
-    renderPolicyReadouts();
-  });
+  // Policy Lab: one-tap preset hatches plus the three manual dials, all harness
+  // onto the drawer so the sim's feedback loops carry each experiment forward.
+  attachPolicyLab();
 
   attachDomainSwitcher();
 

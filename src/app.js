@@ -98,7 +98,15 @@ const RESOURCE_HUES = {
 };
 
 // --- commons ledger persistence ------------------------------------------------------
-function isStewardParcelOwner(parcel, stewardId = stewardBadgeId) {
+function stewardBadgeIdSafe() {
+  try {
+    return stewardBadgeId ?? globalThis.localStorage?.getItem?.(PLAYER_ID_KEY) ?? null;
+  } catch {
+    return globalThis.localStorage?.getItem?.(PLAYER_ID_KEY) ?? null;
+  }
+}
+
+function isStewardParcelOwner(parcel, stewardId = stewardBadgeIdSafe()) {
   if (!parcel) return false;
   if (parcel.owner === 'player' || parcel.steward === true) return true;
   if (!stewardId) return false;
@@ -167,11 +175,12 @@ export function migrateStewardLedger(stewardState = null) {
   if (!stewardState || typeof stewardState !== 'object') return stewardState;
   if (stewardState.batteryChargeMigrated) return stewardState;
 
+  const stewardId = stewardBadgeIdSafe();
   const capacity = Math.max(
     0,
     Math.min(
       stewardState.energyCapacity ?? 0,
-      summarizeStakedAssets(stewardState.parcels ?? []).batteryCapacityKwh ?? 0
+      summarizeStakedAssets(stewardState.parcels ?? [], stewardId).batteryCapacityKwh ?? 0
     )
   );
   if (capacity > 0) {
@@ -185,21 +194,30 @@ export function migrateStewardLedger(stewardState = null) {
 }
 
 function loadLedger() {
+  let state;
   try {
-    const raw = globalThis.localStorage.getItem(LEDGER_KEY);
+    const raw = globalThis.localStorage?.getItem?.(LEDGER_KEY);
     if (!raw) return createInitialState();
-    const state = JSON.parse(raw);
-    if (
-      typeof state.capital !== 'number' ||
-      !Array.isArray(state.parcels) ||
-      !state.policies ||
-      !state.avatar
-    ) {
-      return createInitialState();
-    }
-    return migrateStewardLedger(state);
+    state = JSON.parse(raw);
   } catch {
     return createInitialState();
+  }
+
+  if (
+    !state ||
+    typeof state.capital !== 'number' ||
+    !Array.isArray(state.parcels) ||
+    !state.policies ||
+    !state.avatar
+  ) {
+    return createInitialState();
+  }
+
+  try {
+    return migrateStewardLedger(state);
+  } catch {
+    // a migration hiccup should never erase parcels the steward already filed
+    return state;
   }
 }
 
@@ -240,7 +258,6 @@ function parseSectorKey(key) {
 
 // --- boot the commons ---------------------------------------------------------------------
 
-let state = loadLedger();
 let weather = { shortwave_radiation: 800, wind_speed_10m: 8 };
 let surveyPosition = { lng: HOME_BASE[0], lat: HOME_BASE[1] };
 let surveyHeadingDeg = 0; // the compass line the steward last walked
@@ -288,6 +305,12 @@ function forgeStewardBadge() {
 // the badge is mutable because a steward may link a different device's id at
 // runtime — every edge-ledger filing reads it fresh through stewardBadge()
 let stewardBadgeId = forgeStewardBadge();
+
+let state = loadLedger();
+
+export function getLedgerState() {
+  return state;
+}
 
 // the steward badge relay: throttle, charter, and the filed-ledger shelf
 const STEWARD_BADGE_SHELF = 'bohogic:steward-badge';

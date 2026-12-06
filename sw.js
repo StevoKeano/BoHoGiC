@@ -2,7 +2,7 @@
 // serviceable on a steward's device: the shell cargo is cached for grid
 // outages, while live terrain relays are always chased for fresh sky first.
 
-const CACHE_NAME = 'bohogic-shell-v16';
+const CACHE_NAME = 'bohogic-shell-v17';
 
 const SHELL_CARGO = [
   './',

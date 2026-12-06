@@ -1262,6 +1262,46 @@ test('saved battery banks get a one-time Stored Energy reserve so discharge has 
   assert.equal(idempotent.energyStored, 200, 'a migrated ledger should not refill after discharge');
 });
 
+test('the boot ledger should preserve saved steward parcels while topping up battery reserves', async () => {
+  const savedLedger = {
+    capital: 362375,
+    netWorth: 362375,
+    energyStored: 0,
+    energyCapacity: 200,
+    policies: {},
+    avatar: { energy: 100 },
+    parcels: [
+      {
+        id: '30.360_-97.970',
+        owner: 'steward-badge',
+        nodes: [{ type: 'battery', capacityKwh: 100 }],
+      },
+    ],
+  };
+  const previousLocalStorage = globalThis.localStorage;
+  globalThis.localStorage = {
+    getItem(key) {
+      if (key === 'bohogic:commons-ledger') return JSON.stringify(savedLedger);
+      if (key === 'bohogic_player_id') return 'steward-badge';
+      return null;
+    },
+    setItem() {},
+    removeItem() {},
+  };
+
+  try {
+    const app = await import(`../src/app.js?boot-ledger-test=${encodeURIComponent(String(Math.random()))}`);
+    assert.equal(typeof app.getLedgerState, 'function', 'the console should expose its loaded ledger for the survey bench');
+
+    const bootState = app.getLedgerState();
+    assert.equal(bootState.parcels.length, 1, 'saved parcels should survive console boot');
+    assert.equal(bootState.energyStored, 100, 'saved battery banks should receive their boot reserve without wiping the ledger');
+    assert.equal(bootState.batteryChargeMigrated, true, 'the boot migration should remember that it topped up the reserve');
+  } finally {
+    globalThis.localStorage = previousLocalStorage;
+  }
+});
+
 test('the HUD repaints steward parcels, batteries, and storage capacity without a browser DOM', async () => {
   const app = await import('../src/app.js');
   assert.equal(typeof app.renderHud, 'function', 'the console should expose HUD rendering for the survey bench');

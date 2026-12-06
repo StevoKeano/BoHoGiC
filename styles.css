@@ -209,6 +209,51 @@ html, body {
 
 .build-btn.is-selected { outline: 2px solid var(--accent-amber); }
 .build-btn--stake { color: var(--accent-amber); }
+.build-btn--combined-stake { color: var(--accent-amber); }
+.build-btn:hover { outline: 2px solid var(--accent-emerald); outline-offset: 1px; }
+.build-btn:focus-visible { outline: 2px solid var(--accent-emerald); outline-offset: 1px; }
+
+/* --- purchase cost popup: live purse vs. $150 / $220 / $370 hatches ------------------- */
+/* pointer-events:none keeps this popover from ever blocking a tap, hidden or mid-hover;
+   the tray itself is click-transparent too, while its buttons stay solid. */
+.build-tray { pointer-events: none; }
+.build-tray .build-btn { pointer-events: auto; }
+
+.purchase-cost-popup {
+  position: fixed;
+  left: 8px;
+  top: 8px;
+  z-index: 60;
+  max-width: min(320px, calc(100vw - 16px));
+  padding: 10px 12px;
+  border: 1px solid var(--glass-rim);
+  border-radius: 12px;
+  background: var(--glass-hull);
+  backdrop-filter: blur(14px) saturate(1.2);
+  -webkit-backdrop-filter: blur(14px) saturate(1.2);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+  color: var(--ink-leaf);
+  font-size: 0.68rem;
+  line-height: 1.5;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(6px);
+  transition: opacity 140ms ease, transform 140ms ease;
+}
+
+.purchase-cost-popup.is-open {
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+}
+
+.purchase-cost-popup p { margin: 0 0 6px; }
+.purchase-cost-popup p:last-child { margin-bottom: 0; }
+.purchase-cost-popup .purchase-popup-capital { color: var(--accent-amber); font-weight: 700; }
+.purchase-cost-popup .is-affordable { color: var(--accent-emerald); }
+.purchase-cost-popup .is-shortfall { color: var(--danger-sag); }
+.purchase-cost-popup .purchase-popup-hint { color: var(--ink-mist); }
 
 /* --- harvest + scanner rings (DOM halos over markers) -------------------------------- */
 

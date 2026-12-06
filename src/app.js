@@ -231,6 +231,20 @@ let lastSectorKey = null;
 let incubatorHandle = null;
 let scannerHandle = null;
 
+// keeps the build-tray selection glints honest when stake and blueprint
+// states shift together (combined hatch, arming, field taps)
+function syncBuildTraySelection(doc = globalThis.document) {
+  const tray = doc?.getElementById?.('build-tray');
+  if (!tray?.querySelectorAll) return;
+  doc.getElementById('btn-stake-parcel')?.classList?.toggle('is-selected', stakeArmed);
+  for (const buildBtn of tray.querySelectorAll('.build-btn[data-blueprint]')) {
+    buildBtn.classList?.toggle('is-selected', activeBlueprint === buildBtn.dataset.blueprint);
+  }
+  doc
+    .getElementById('btn-stake-battery')
+    ?.classList?.toggle('is-selected', stakeArmed && activeBlueprint === COMBINED_STAKE_BLUEPRINT);
+}
+
 // the steward badge presented to the edge commons ledger — minted once and
 // etched into the local vault so the same stewardship survives browser restarts
 function forgeStewardBadge() {
@@ -511,7 +525,10 @@ if (map) {
     });
 
     stakeArmed = tapped.stakeArmed;
-    globalThis.document?.getElementById('btn-stake-parcel')?.classList?.toggle('is-selected', stakeArmed);
+    syncBuildTraySelection();
+    globalThis.document
+      ?.getElementById('btn-stake-battery')
+      ?.setAttribute?.('aria-pressed', String(stakeArmed && activeBlueprint === COMBINED_STAKE_BLUEPRINT));
   });
 }
 
@@ -772,6 +789,167 @@ export function renderHud({ doc = globalThis.document, stewardState = state, ste
 
   const assets = summarizeStakedAssets(stewardState.parcels ?? [], stewardId);
   setReadout('hud-staked-assets', formatStakedAssets(assets));
+
+  // keep the purchase popup's purse line live while a hatch is hovered or focused
+  updatePurchaseCostPopup({ doc, stewardState });
+}
+
+// --- purchase cost popup: live purse vs. $150 / $220 / $370 hatches ---------------------
+// The hover/focus popover spells out what stakeCurrentParcel() and raiseStructure()
+// actually spend, in which order, and when they silently skip — plus the
+// localStorage ledger check and Ctrl+F5 PWA cache refresh that clear stale reads.
+
+const PURCHASE_POPUP_ID = 'purchase-cost-popup';
+const COMBINED_STAKE_BLUEPRINT = 'battery-bank';
+let purchasePopupFocus = null;
+
+export function composePurchasePopupCopy({ blueprintKey = null, combined = false, stewardState = state } = {}) {
+  const capital = Math.max(0, Math.round(stewardState?.capital ?? 0));
+  const capitalLine = `Liquid capital: ${currency(capital)}`;
+  const hintLine =
+    "Stale HUD? Read localStorage.getItem('bohogic:commons-ledger') → capital, then refresh the PWA cache with Ctrl+F5.";
+
+  if (combined) {
+    const batteryCost = NODE_BLUEPRINTS[COMBINED_STAKE_BLUEPRINT]?.cost ?? 220;
+    return {
+      capitalLine,
+      costs: [STAKE_COST, batteryCost, STAKE_COST + batteryCost],
+      affordable: capital >= STAKE_COST + batteryCost,
+      costsLine: `Stake Parcel $${STAKE_COST} + Battery Bank $${batteryCost} = $${STAKE_COST + batteryCost} combined`,
+      orderLine: `Tap order: stakeCurrentParcel() first ($${STAKE_COST}), then raiseStructure('battery-bank') ($${batteryCost}).`,
+      failureLine: `Silent skip: no battery lands unless the berth parcel is owned by 'player' and at least $${batteryCost} liquid capital remains after the $${STAKE_COST} stake ($${STAKE_COST + batteryCost} combined).`,
+      hintLine,
+    };
+  }
+
+  if (blueprintKey) {
+    const blueprint = NODE_BLUEPRINTS[blueprintKey];
+    if (!blueprint) return null;
+    return {
+      capitalLine,
+      costs: [blueprint.cost],
+      affordable: capital >= blueprint.cost,
+      costsLine: `${blueprint.label}: $${blueprint.cost}`,
+      orderLine: `raiseStructure('${blueprintKey}', berth) lands on the parcel under the survey reticle.`,
+      failureLine: `Silent skip: nothing is raised unless the berth parcel is owned by 'player' and liquid capital covers $${blueprint.cost}.`,
+      hintLine,
+    };
+  }
+
+  return {
+    capitalLine,
+    costs: [STAKE_COST],
+    affordable: capital >= STAKE_COST,
+    costsLine: `Stake Parcel: $${STAKE_COST}`,
+    orderLine: 'stakeCurrentParcel() claims the sector under the survey reticle for the steward.',
+    failureLine: `Silent skip: no deed is filed if the sector is already the steward's or liquid capital drops under $${STAKE_COST}.`,
+    hintLine,
+  };
+}
+
+function paintPurchasePopupLines(doc, copy) {
+  const setText = (id, value) => {
+    const readout = doc?.getElementById?.(id);
+    if (readout) readout.textContent = value;
+  };
+  setText('purchase-popup-capital', copy.capitalLine);
+  setText('purchase-popup-costs', copy.costsLine);
+  setText('purchase-popup-order', copy.orderLine);
+  setText('purchase-popup-failure', copy.failureLine);
+  setText('purchase-popup-hint', copy.hintLine);
+
+  const capitalReadout = doc?.getElementById?.('purchase-popup-capital');
+  if (capitalReadout?.classList) {
+    capitalReadout.classList.toggle('is-affordable', copy.affordable);
+    capitalReadout.classList.toggle('is-shortfall', !copy.affordable);
+  }
+}
+
+export function updatePurchaseCostPopup({ doc = globalThis.document, stewardState = state } = {}) {
+  if (!doc?.getElementById) return;
+  const copy = composePurchasePopupCopy({
+    blueprintKey: purchasePopupFocus?.blueprint ?? null,
+    combined: purchasePopupFocus?.combined ?? false,
+    stewardState,
+  });
+  if (!copy) return;
+  paintPurchasePopupLines(doc, copy);
+}
+
+export function attachPurchaseCostPopup({ doc = globalThis.document, getState = () => state } = {}) {
+  if (!doc?.querySelectorAll) return null;
+  const popup = doc.getElementById?.(PURCHASE_POPUP_ID);
+  const buttons = [...doc.querySelectorAll('#build-tray .build-btn')];
+  if (!popup || buttons.length === 0) return null;
+
+  const focusForButton = (button) =>
+    button?.dataset?.combinedStake
+      ? { combined: true, blueprint: null }
+      : { combined: false, blueprint: button?.dataset?.blueprint ?? null };
+
+  const isKeyboardFocus = (button) => {
+    try {
+      return typeof button?.matches !== 'function' ? true : button.matches(':focus-visible');
+    } catch {
+      return true;
+    }
+  };
+
+  const placeWithinViewport = (button) => {
+    const win = doc.defaultView ?? globalThis;
+    const rect = button?.getBoundingClientRect?.() ?? { left: 0, top: 0, right: 0, bottom: 0 };
+    const vw = Number.isFinite(win?.innerWidth) ? win.innerWidth : 1024;
+    const vh = Number.isFinite(win?.innerHeight) ? win.innerHeight : 768;
+    const w = Number.isFinite(popup.offsetWidth) ? popup.offsetWidth : 300;
+    const h = Number.isFinite(popup.offsetHeight) ? popup.offsetHeight : 160;
+
+    let left = rect.right + 12;
+    if (left + w > vw - 8) left = rect.left - w - 12;
+    const maxLeft = Math.max(8, vw - w - 8);
+    left = Math.min(Math.max(8, left), maxLeft);
+
+    let top = rect.top;
+    if (top + h > vh - 8) top = vh - h - 8;
+    top = Math.max(8, top);
+
+    if (popup.style) {
+      popup.style.left = `${Math.round(left)}px`;
+      popup.style.top = `${Math.round(top)}px`;
+    }
+  };
+
+  const reveal = (button) => {
+    purchasePopupFocus = focusForButton(button);
+    updatePurchaseCostPopup({ doc, stewardState: getState() });
+    placeWithinViewport(button);
+    popup.classList?.add?.('is-open');
+    popup.setAttribute?.('aria-hidden', 'false');
+    button.setAttribute?.('aria-describedby', PURCHASE_POPUP_ID);
+  };
+
+  const conceal = (button) => {
+    popup.classList?.remove?.('is-open');
+    popup.setAttribute?.('aria-hidden', 'true');
+    button?.removeAttribute?.('aria-describedby');
+  };
+
+  for (const button of buttons) {
+    button.addEventListener?.('pointerenter', () => reveal(button));
+    button.addEventListener?.('pointerleave', () => conceal(button));
+    button.addEventListener?.('focus', () => {
+      if (isKeyboardFocus(button)) reveal(button);
+    });
+    button.addEventListener?.('blur', () => conceal(button));
+  }
+
+  return {
+    popup,
+    refresh: () => updatePurchaseCostPopup({ doc, stewardState: getState() }),
+    close: () => {
+      conceal(purchasePopupFocus ? buttons.at(-1) : undefined);
+      purchasePopupFocus = null;
+    },
+  };
 }
 
 const CHATTER_MIN_SPACING_TICKS = 12;
@@ -1665,6 +1843,7 @@ export function rigCommonsConsole() {
         document.querySelectorAll('#build-tray .build-btn').forEach((b) => b.classList.remove('is-selected'));
         activeBlueprint = buildBtn.dataset.blueprint;
         buildBtn.classList.add('is-selected');
+        if (stakeArmed) document.getElementById('btn-stake-parcel')?.classList.add('is-selected');
       }
     });
   }
@@ -1672,7 +1851,22 @@ export function rigCommonsConsole() {
   document.getElementById('btn-stake-parcel').addEventListener('click', () => {
     stakeArmed = !stakeArmed;
     document.getElementById('btn-stake-parcel').classList.toggle('is-selected', stakeArmed);
+    syncBuildTraySelection();
   });
+
+  // the combined Stake Parcel + Battery Bank hatch arms both halves at once:
+  // the next field tap runs stakeCurrentParcel() ($150) then
+  // raiseStructure('battery-bank', berth) ($220) — $370 liquid total.
+  const combinedHatch = document.getElementById('btn-stake-battery');
+  combinedHatch?.addEventListener('click', () => {
+    const engaged = stakeArmed && activeBlueprint === COMBINED_STAKE_BLUEPRINT;
+    stakeArmed = !engaged;
+    activeBlueprint = engaged ? null : COMBINED_STAKE_BLUEPRINT;
+    combinedHatch.setAttribute('aria-pressed', String(!engaged));
+    syncBuildTraySelection();
+  });
+
+  attachPurchaseCostPopup({ doc: document, getState: () => state });
 
   const drawer = document.getElementById('policy-drawer');
   document.getElementById('btn-policy-toggle').addEventListener('click', () => {

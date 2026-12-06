@@ -91,13 +91,30 @@
     </div>
   </div>
 
-  <!-- makerspace build tray -->
+  <!-- makerspace build tray: purchase hatches carry a hover/focus cost popup -->
   <div class="build-tray" id="build-tray" aria-label="Makerspace build tray">
-    <button type="button" class="build-btn" data-blueprint="solar-array">Solar Array</button>
-    <button type="button" class="build-btn" data-blueprint="battery-bank">Battery Bank</button>
-    <button type="button" class="build-btn" data-blueprint="hydro-farm">Hydro-Farm</button>
-    <button type="button" class="build-btn" data-blueprint="makerspace">Makerspace</button>
-    <button type="button" class="build-btn build-btn--stake" id="btn-stake-parcel">Stake Parcel ($150)</button>
+    <button type="button" class="build-btn" data-blueprint="solar-array" aria-describedby="purchase-cost-popup">Solar Array</button>
+    <button type="button" class="build-btn" data-blueprint="battery-bank" aria-describedby="purchase-cost-popup">Battery Bank</button>
+    <button type="button" class="build-btn" data-blueprint="hydro-farm" aria-describedby="purchase-cost-popup">Hydro-Farm</button>
+    <button type="button" class="build-btn" data-blueprint="makerspace" aria-describedby="purchase-cost-popup">Makerspace</button>
+    <button type="button" class="build-btn build-btn--stake" id="btn-stake-parcel" aria-describedby="purchase-cost-popup">Stake Parcel ($150)</button>
+    <button
+      type="button"
+      class="build-btn build-btn--combined-stake"
+      id="btn-stake-battery"
+      data-combined-stake="battery-bank"
+      aria-pressed="false"
+      aria-describedby="purchase-cost-popup"
+    >Stake Parcel + Battery Bank ($370)</button>
+  </div>
+
+  <!-- live purse readout popup: hover/focus popover for the purchase hatches -->
+  <div id="purchase-cost-popup" class="purchase-cost-popup" role="tooltip" aria-hidden="true">
+    <p class="purchase-popup-capital" id="purchase-popup-capital">Liquid capital: $500</p>
+    <p class="purchase-popup-costs" id="purchase-popup-costs">Stake Parcel $150 · Battery Bank $220 · combined tap $370</p>
+    <p class="purchase-popup-order" id="purchase-popup-order">Tap order: stakeCurrentParcel() first ($150), then raiseStructure('battery-bank') ($220).</p>
+    <p class="purchase-popup-failure" id="purchase-popup-failure">Silent skip: no battery lands unless the berth parcel is owned by 'player' and at least $220 liquid capital remains after the $150 stake ($370 combined).</p>
+    <p class="purchase-popup-hint" id="purchase-popup-hint">Stale HUD? Read localStorage.getItem('bohogic:commons-ledger') → capital, then refresh the PWA cache with Ctrl+F5.</p>
   </div>
 
   <!-- citizen chatter drifting across the commons -->
@@ -263,7 +280,7 @@
       </div>
       <div class="help-row">
         <dt>Build Tray</dt>
-        <dd>Solar Array ($200), Battery Bank ($220), Hydro-Farm ($420), Makerspace ($520). Select one, then tap your staked parcel. If Stake Parcel is armed, one map tap stakes and raises the selected blueprint.</dd>
+        <dd>Solar Array ($200), Battery Bank ($220), Hydro-Farm ($420), Makerspace ($520). Select one, then tap your staked parcel. If Stake Parcel is armed, one map tap stakes and raises the selected blueprint. The Stake Parcel + Battery Bank ($370) hatch arms both halves at once, and hovering or focusing any purchase hatch opens a live popup with your liquid purse, the tap order, and the silent-skip rules.</dd>
       </div>
       <div class="help-row">
         <dt>Commons Compact</dt>

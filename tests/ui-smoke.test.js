@@ -75,6 +75,8 @@ const REQUIRED_INSTRUMENT_IDS = [
   'ar-overlay',
   'ar-video',
   'ar-canvas',
+  'btn-stake-battery',
+  'purchase-cost-popup',
 ];
 
 test('GET /index.html answers 200 with the full instrument panel rigged', async () => {
@@ -1508,4 +1510,326 @@ test('the console shell seeds the staked-assets readout in the formatter\'s own 
     app.formatStakedAssets(app.summarizeStakedAssets([], 'nobody')),
     'the static HUD seed should match what an empty purse renders, so no flash of mismatched copy'
   );
+});
+
+// --- purchase cost popup: hover/focus popover over the buying hatches ------------------
+
+const PURCHASE_HATCH_IDS = ['btn-stake-parcel', 'btn-stake-battery'];
+
+test('the build tray rigs a combined Stake Parcel + Battery Bank hatch beside an aria tooltip', async () => {
+  const { status, body } = await probeFeed('/index.html');
+  assert.equal(status, 200, 'the console shell should be served');
+
+  for (const hatch of PURCHASE_HATCH_IDS) {
+    assert.ok(body.includes(`id="${hatch}"`), `the console shell is missing #${hatch}`);
+  }
+
+  const combinedTag = /<button[^>]*id="btn-stake-battery"[^>]*>/.exec(body);
+  assert.ok(combinedTag, 'the combined Stake Parcel + Battery Bank hatch should be rigged');
+  assert.match(combinedTag[0], /data-combined-stake="battery-bank"/, 'the combined hatch should name its blueprint');
+  assert.match(combinedTag[0], /aria-pressed="false"/, 'the combined hatch should announce its disarmed start state');
+  assert.match(combinedTag[0], /aria-describedby="purchase-cost-popup"/, 'the combined hatch should be described by the popup');
+  assert.ok(
+    body.includes('Stake Parcel + Battery Bank ($370)'),
+    'the combined hatch label should carry the $370 combined cost'
+  );
+
+  const describedHatches = [...body.matchAll(/aria-describedby="purchase-cost-popup"/g)];
+  assert.equal(describedHatches.length, 6, 'all six purchase hatches should point at the popup');
+
+  const popupTag = /<div[^>]*id="purchase-cost-popup"[^>]*>/.exec(body);
+  assert.ok(popupTag, 'the purchase cost popup should be rigged');
+  assert.match(popupTag[0], /role="tooltip"/, 'the popup should carry tooltip semantics');
+  assert.match(popupTag[0], /aria-hidden="true"/, 'the popup should start hidden from assistive tech');
+
+  for (const mark of [
+    '$150',
+    '$220',
+    '$370',
+    'stakeCurrentParcel()',
+    "raiseStructure('battery-bank')",
+    "owned by 'player'",
+    "localStorage.getItem('bohogic:commons-ledger')",
+    'Ctrl+F5',
+    'Silent skip',
+  ]) {
+    assert.ok(body.includes(mark), `the purchase popup is missing "${mark}"`);
+  }
+});
+
+test('the purchase popup rides canopy tokens, opens on hover/focus outlines, and never blocks clicks', async () => {
+  const { body } = await probeFeed('/styles.css');
+
+  const popup = stageBlock(body, '.purchase-cost-popup');
+  assert.match(popup, /position:\s*fixed/, 'the popup should float over the commons');
+  assert.match(popup, /pointer-events:\s*none/, 'the popup should never intercept a tap, open or closed');
+  assert.match(popup, /visibility:\s*hidden/, 'the popup should start out of the hit-test and reading order');
+  assert.match(popup, /opacity:\s*0/, 'the popup should fade in from clear');
+  assert.match(popup, /var\(--glass-hull\)/, 'the popup should sit on the glass canopy hull');
+  assert.match(popup, /var\(--ink-leaf\)/, 'the popup copy should stay legible on the dark canopy');
+
+  const openRule = stageBlock(body, '.purchase-cost-popup.is-open');
+  assert.match(openRule, /opacity:\s*1/, 'the opened popup should fade in');
+  assert.match(openRule, /visibility:\s*visible/, 'the opened popup should enter the reading order');
+
+  const hoverRule = stageBlock(body, '.build-btn:hover');
+  assert.match(hoverRule, /outline/, 'hovered purchase hatches should glow a focus outline');
+  const focusRule = stageBlock(body, '.build-btn:focus-visible');
+  assert.match(focusRule, /outline/, 'keyboard-focused purchase hatches should glow a focus outline');
+
+  assert.ok(
+    /\.build-tray \{[^}]*pointer-events:\s*none/.test(body),
+    'the build tray shell should be click-transparent so gutters never block the map'
+  );
+  assert.ok(
+    /\.build-tray \.build-btn \{[^}]*pointer-events:\s*auto/.test(body),
+    'purchase hatches themselves should stay tappable'
+  );
+});
+
+test('rigCommonsConsole wakes the purchase popup and wires the combined stake hatch', async () => {
+  const { body } = await probeFeed('/src/app.js');
+  assert.ok(body.includes('attachPurchaseCostPopup({ doc: document'), 'rigCommonsConsole should wake the purchase cost popup');
+  assert.ok(body.includes("getElementById('btn-stake-battery')"), 'the combined Stake Parcel + Battery Bank hatch should be wired');
+  assert.ok(body.includes("addEventListener('click', () => {\n    const engaged = stakeArmed && activeBlueprint === COMBINED_STAKE_BLUEPRINT;"), 'the combined hatch should arm stake and battery-bank together');
+  assert.ok(body.includes("':focus-visible'"), 'the popup should gate on :focus-visible for keyboard users');
+  assert.ok(body.includes('innerWidth') && body.includes('innerHeight'), 'the popup should clamp against the viewport');
+  assert.ok(body.includes('syncBuildTraySelection'), 'tray selection glints should stay in step with the arms');
+});
+
+test('the purchase popup hovers, focuses, and clamps inside the viewport from the console controller', async () => {
+  const app = await import('../src/app.js');
+  assert.equal(typeof app.attachPurchaseCostPopup, 'function', 'the console should expose the purchase popup rig');
+  assert.equal(typeof app.updatePurchaseCostPopup, 'function', 'the console should expose live popup repaints');
+
+  const listenersOf = (el) => el.__listeners;
+
+  const makeHatch = (id, { dataset = {}, rect = { left: 10, top: 300, right: 120, bottom: 330 } } = {}) => {
+    const listeners = {};
+    const attributes = {};
+    const classes = new Set();
+    const el = {
+      id,
+      dataset,
+      style: {},
+      getBoundingClientRect: () => rect,
+      setAttribute: (name, value) => {
+        attributes[name] = String(value);
+      },
+      getAttribute: (name) => attributes[name] ?? null,
+      removeAttribute: (name) => delete attributes[name],
+      addEventListener: (type, handler) => {
+        (listeners[type] ??= []).push(handler);
+      },
+      fire: (type, event = {}) => {
+        for (const handler of listeners[type] ?? []) handler(event);
+      },
+      classList: {
+        add: (name) => classes.add(name),
+        remove: (name) => classes.delete(name),
+        toggle: (name, on) => (on ? classes.add(name) : classes.delete(name)),
+        contains: (name) => classes.has(name),
+      },
+      __classes: classes,
+      matches: (sel) => sel === ':focus-visible',
+    };
+    Object.defineProperty(el, '__listeners', { value: listeners });
+    return el;
+  };
+
+  const elements = {};
+  for (const id of ['purchase-popup-capital', 'purchase-popup-costs', 'purchase-popup-order', 'purchase-popup-failure', 'purchase-popup-hint']) {
+    const classes = new Set();
+    elements[id] = { textContent: '', classList: { toggle: (n, on) => (on ? classes.add(n) : classes.delete(n)), contains: (n) => classes.has(n) }, __classes: classes };
+  }
+
+  const popup = makeHatch('purchase-cost-popup', { rect: { left: 0, top: 0, right: 0, bottom: 0 } });
+  popup.offsetWidth = 300;
+  popup.offsetHeight = 160;
+  elements['purchase-cost-popup'] = popup;
+
+  const combinedHatch = makeHatch('btn-stake-battery', {
+    dataset: { combinedStake: 'battery-bank' },
+    rect: { left: 10, top: 600, right: 250, bottom: 630 },
+  });
+  const batteryHatch = makeHatch('btn-battery', {
+    dataset: { blueprint: 'battery-bank' },
+    rect: { left: 10, top: 100, right: 120, bottom: 130 },
+  });
+  elements['btn-stake-battery'] = combinedHatch;
+
+  const doc = {
+    getElementById: (id) => elements[id] ?? null,
+    querySelectorAll: (sel) => (sel === '#build-tray .build-btn' ? [combinedHatch, batteryHatch] : []),
+    defaultView: { innerWidth: 360, innerHeight: 640 },
+  };
+
+  let purse = { capital: 300 };
+  const rig = app.attachPurchaseCostPopup({ doc, getState: () => purse });
+  assert.ok(rig, 'the purchase popup should rig on a tray console');
+
+  // keyboard focus on the combined hatch opens the popup with live purse copy
+  combinedHatch.fire('focus');
+  assert.ok(popup.__classes.has('is-open'), 'keyboard focus should open the purchase popup');
+  assert.equal(popup.getAttribute('aria-hidden'), 'false', 'the opened popup should announce itself to assistive tech');
+  assert.equal(combinedHatch.getAttribute('aria-describedby'), 'purchase-cost-popup', 'the focused hatch should be described by the popup');
+  assert.match(elements['purchase-popup-capital'].textContent, /\$300/, 'the popup should show the live liquid capital');
+  assert.match(elements['purchase-popup-costs'].textContent, /\$370/, 'the combined hatch should surface the $370 combined cost');
+  assert.ok(elements['purchase-popup-capital'].__classes.has('is-shortfall'), 'a $300 purse against $370 should read as a shortfall');
+
+  // viewport clamp: the popup hugs the 8px margin when the hatch crowds the edge
+  assert.equal(popup.style.left, '8px', 'the popup should clamp inside the viewport width');
+  assert.equal(popup.style.top, '472px', 'the popup should flip up when the hatch crowds the viewport bottom');
+
+  combinedHatch.fire('blur');
+  assert.ok(!popup.__classes.has('is-open'), 'blur should fold the popup away');
+  assert.equal(combinedHatch.getAttribute('aria-describedby'), null, 'the closed hatch should drop the popup description');
+
+  // pointer hover on a plain blueprint hatch shows its single-cost copy
+  batteryHatch.fire('pointerenter');
+  assert.ok(popup.__classes.has('is-open'), 'hovering a purchase hatch should open the popup');
+  assert.match(elements['purchase-popup-costs'].textContent, /Battery Bank: \$220/, 'the battery hatch should surface its $220 cost');
+  assert.match(elements['purchase-popup-order'].textContent, /raiseStructure\('battery-bank', berth\)/, 'the popup should spell out the raise order');
+  assert.match(elements['purchase-popup-failure'].textContent, /owned by 'player'/, 'the popup should spell out the silent-skip ownership rule');
+  assert.match(elements['purchase-popup-hint'].textContent, /Ctrl\+F5/, 'the popup should carry the PWA cache refresh check');
+
+  batteryHatch.fire('pointerleave');
+  assert.ok(!popup.__classes.has('is-open'), 'pointer leave should fold the popup away');
+
+  // a focus without :focus-visible (mouse click) should not open the popup
+  batteryHatch.matches = () => false;
+  batteryHatch.fire('focus');
+  assert.ok(!popup.__classes.has('is-open'), 'a mouse focus without :focus-visible should not open the popup');
+  void listenersOf;
+});
+
+test('the purchase popup copy spells out order, thresholds, and the ledger check per hatch', async () => {
+  const app = await import('../src/app.js');
+  assert.equal(typeof app.composePurchasePopupCopy, 'function', 'the console should expose popup copy composition');
+
+  const rich = app.composePurchasePopupCopy({ combined: true, stewardState: { capital: 400 } });
+  assert.equal(rich.affordable, true, 'a $400 purse clears the $370 combined tap');
+  assert.deepEqual(rich.costs, [150, 220, 370], 'the combined copy should carry the $150/$220/$370 ladder');
+  assert.match(rich.orderLine, /stakeCurrentParcel\(\).*raiseStructure\('battery-bank'\)/, 'the stake must be listed before the raise');
+  assert.match(rich.failureLine, /owned by 'player'.*\$220.*stake/s, 'the silent-skip rule should name the ownership and $220-after-stake gates');
+  assert.match(rich.hintLine, /localStorage\.getItem\('bohogic:commons-ledger'\)/, 'the hint should point at the stored ledger');
+  assert.match(rich.hintLine, /Ctrl\+F5/, 'the hint should carry the PWA cache refresh');
+
+  const poor = app.composePurchasePopupCopy({ combined: true, stewardState: { capital: 300 } });
+  assert.equal(poor.affordable, false, 'a $300 purse cannot cover the $370 combined tap');
+
+  const stake = app.composePurchasePopupCopy({ stewardState: { capital: 200 } });
+  assert.deepEqual(stake.costs, [150], 'the stake hatch should quote $150');
+  assert.equal(stake.affordable, true);
+
+  const battery = app.composePurchasePopupCopy({ blueprintKey: 'battery-bank', stewardState: { capital: 219 } });
+  assert.match(battery.costsLine, /\$220/, 'the battery hatch should quote $220');
+  assert.equal(battery.affordable, false, 'a $219 purse falls short of the battery bank');
+});
+
+test('renderHud repaints the purchase popup with the live liquid purse', async () => {
+  const app = await import('../src/app.js');
+
+  const elements = {};
+  for (const id of ['hud-networth', 'hud-cashflow', 'hud-energy', 'hud-grid-status', 'hud-staked-assets']) {
+    elements[id] = { textContent: '', dataset: {}, classList: { toggle() {} } };
+  }
+  const classes = new Set();
+  elements['purchase-popup-capital'] = {
+    textContent: '',
+    classList: { toggle: (name, on) => (on ? classes.add(name) : classes.delete(name)), contains: (n) => classes.has(n) },
+    __classes: classes,
+  };
+  for (const id of ['purchase-popup-costs', 'purchase-popup-order', 'purchase-popup-failure', 'purchase-popup-hint']) {
+    elements[id] = { textContent: '' };
+  }
+  const doc = { getElementById: (id) => elements[id] ?? null };
+
+  app.renderHud({
+    doc,
+    stewardId: 'player',
+    stewardState: {
+      capital: 412,
+      netWorth: 900,
+      passiveCashflowDelta: 1,
+      energyStored: 0,
+      energyCapacity: 200,
+      gridStatus: 'OPERATIONAL',
+      parcels: [],
+    },
+  });
+
+  assert.match(elements['purchase-popup-capital'].textContent, /Liquid capital: \$412/, 'the popup should track state.capital, not the high-water Net Worth');
+  assert.ok(classes.has('is-affordable'), 'a $412 purse should read as affordable against $370');
+});
+
+test('the combined Stake + Battery hatch flows stake-then-raise and silently skips the bank when the purse falls short', async () => {
+  const app = await import('../src/app.js');
+  const { getSectorKey } = await import('../src/api-client.js');
+
+  const berth = { lat: 30.355, lng: -97.975 };
+  const parcelId = getSectorKey(berth.lat, berth.lng);
+  const doc = forgeHudConsole();
+  const stewardState = {
+    capital: 250,
+    netWorth: 250,
+    energyStored: 0,
+    energyCapacity: 200,
+    gridStatus: 'OPERATIONAL',
+    policies: { priceCapStrictness: 0, permitStrictness: 0, redistributionRate: 0 },
+    avatar: { incubatorTier: 1 },
+    parcels: [],
+  };
+  const actions = [];
+
+  const commonDeps = {
+    doc,
+    stewardId: 'player',
+    stewardState,
+    fetchElevation: async () => 110,
+    fileClaim: async () => ({ ok: true }),
+    syncPurse: async () => true,
+    audioWorkshop: { playDividend() {}, playHarvest() {} },
+  };
+
+  await app.handleCommonsFieldTap({
+    berth,
+    stakeArmed: true,
+    blueprint: 'battery-bank',
+    onStakeParcel: async (target) => {
+      actions.push('stake');
+      await app.stakeCurrentParcel(target, commonDeps);
+    },
+    onRaiseStructure: (blueprint, target) => {
+      actions.push('raise');
+      app.raiseStructure(blueprint, target, { ...commonDeps, map: null });
+    },
+    onSurveyMoved: () => actions.push('move'),
+  });
+
+  assert.deepEqual(actions, ['stake', 'raise', 'move'], 'the stake should file before the raise attempt');
+  assert.equal(stewardState.parcels.length, 1, 'the $250 purse still covers the $150 stake');
+  assert.equal(stewardState.parcels[0].nodes.length, 0, 'only $100 liquid remains after the stake, so the battery bank silently skips');
+  assert.equal(stewardState.capital, 100, 'the silent skip should not charge the $220 battery cost');
+  assert.equal(stewardState.energyCapacity, 200, 'the silent skip should leave battery capacity untouched');
+
+  // a $400 purse covers the full $370 combined tap on the same fresh-sector path
+  stewardState.capital = 400;
+  stewardState.netWorth = 400;
+  stewardState.parcels = [];
+  stewardState.energyCapacity = 200;
+
+  await app.handleCommonsFieldTap({
+    berth: { lat: 30.355, lng: -97.99 },
+    stakeArmed: true,
+    blueprint: 'battery-bank',
+    onStakeParcel: async (target) => app.stakeCurrentParcel(target, commonDeps),
+    onRaiseStructure: (blueprint, target) => app.raiseStructure(blueprint, target, { ...commonDeps, map: null }),
+    onSurveyMoved: () => {},
+  });
+
+  assert.equal(stewardState.parcels.length, 1, 'the fresh sector should be staked by the second combined tap');
+  assert.equal(stewardState.parcels[0].nodes.length, 1, '$370 liquid should land the battery bank on the fresh stake');
+  assert.equal(stewardState.capital, 30, 'the combined tap should draw $150 + $220 from liquid capital');
+  assert.equal(stewardState.energyCapacity, 300, 'the raised bank should grow the energy vault immediately');
 });

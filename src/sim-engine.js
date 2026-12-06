@@ -15,6 +15,8 @@ const SOLAR_NODE_OUTPUT = 5;
 const WIND_NODE_OUTPUT = 4;
 const BASE_GRID_DEMAND = 10;
 const PER_NODE_GRID_DEMAND = 2;
+const BATTERY_BANK_CAPACITY_KWH = 100;
+const BATTERY_DISCHARGE_OUTPUT_KWH = 10;
 
 const NODE_BUILD_COST = 200;
 const MAX_NODES_PER_PARCEL = 4;
@@ -35,6 +37,7 @@ export function createInitialState() {
     netWorth: 500,
     energyStored: 50,
     energyCapacity: 200,
+    batteryChargeMigrated: true,
     policies: {
       priceCapStrictness: 0.0,
       permitStrictness: 0.0,
@@ -81,6 +84,28 @@ function windFactorFor(parcel, wind) {
   const capped = Math.min(1.5, wind / 12);
   const elevationBonus = Math.max(0, (parcel.elevation || 100) - 100) * 0.001;
   return capped * (1 + elevationBonus);
+}
+
+function isBatteryNode(node) {
+  if (!node) return false;
+  return (
+    node.kind === 'battery' ||
+    node.type === 'battery' ||
+    node.blueprint === 'battery-bank' ||
+    node.label === 'Battery Bank'
+  );
+}
+
+function batteryNodeDischargeKwh(node) {
+  const raw =
+    node?.capacityKwh ??
+    node?.storageCapacityKwh ??
+    node?.capacity ??
+    node?.capacity_kwh ??
+    BATTERY_BANK_CAPACITY_KWH;
+  const capacity = Number.parseFloat(raw);
+  const fallback = Number.isFinite(capacity) ? Math.max(0, capacity) : BATTERY_BANK_CAPACITY_KWH;
+  return Math.max(0, (fallback / BATTERY_BANK_CAPACITY_KWH) * BATTERY_DISCHARGE_OUTPUT_KWH);
 }
 
 function incubatorTierFor(netWorth) {
@@ -183,8 +208,10 @@ export function stepSimulationTick(state, weather = DEFAULT_WEATHER) {
   }
 
   // Effective supply vs demand, and the price-ceiling brownout rule.
+  // Battery banks are dispatchable storage: they add reserve, not harvest.
   let effectiveSupply = 0;
-  let nodeCount = 0;
+  let harvestNodeCount = 0;
+  let batteryDischargeCapacity = 0;
   let nodeValue = 0;
   let revenue = 0;
   for (const parcel of next.parcels) {
@@ -192,8 +219,14 @@ export function stepSimulationTick(state, weather = DEFAULT_WEATHER) {
       parcel.owner === 'player' ? STAKED_YIELD_MULTIPLIER : UNOWNED_YIELD_MULTIPLIER;
     const windFactor = windFactorFor(parcel, wind);
     for (const node of parcel.nodes) {
-      nodeCount += 1;
       nodeValue += 100 * node.tier;
+
+      if (isBatteryNode(node)) {
+        batteryDischargeCapacity += batteryNodeDischargeKwh(node);
+        continue;
+      }
+
+      harvestNodeCount += 1;
       const output =
         node.type === 'wind' ? WIND_NODE_OUTPUT * windFactor : SOLAR_NODE_OUTPUT * solarFactor;
       const scaledOutput = output * node.efficiency * (parcel.integrity / 100);
@@ -204,7 +237,7 @@ export function stepSimulationTick(state, weather = DEFAULT_WEATHER) {
 
   const brownout =
     policies.priceCapStrictness > PRICE_CAP_BROWNOUT_TRIGGER &&
-    BASE_GRID_DEMAND + PER_NODE_GRID_DEMAND * nodeCount > effectiveSupply;
+    BASE_GRID_DEMAND + PER_NODE_GRID_DEMAND * harvestNodeCount > effectiveSupply;
   next.gridStatus = brownout ? 'BROWNOUT' : 'OPERATIONAL';
   next.autoBuildEnabled = !brownout;
 
@@ -230,11 +263,14 @@ export function stepSimulationTick(state, weather = DEFAULT_WEATHER) {
     }
   }
 
-  // Energy ledger and cashflow.
-  const gridDemand = BASE_GRID_DEMAND + PER_NODE_GRID_DEMAND * nodeCount;
+  // Energy ledger and cashflow. Battery banks shave the shortfall first.
+  const gridDemand = BASE_GRID_DEMAND + PER_NODE_GRID_DEMAND * harvestNodeCount;
+  const currentStored = Math.max(0, next.energyStored ?? 0);
+  const deficit = Math.max(0, gridDemand - effectiveSupply);
+  const batteryDischarge = Math.min(deficit, batteryDischargeCapacity, currentStored);
   next.energyStored = Math.min(
-    next.energyCapacity,
-    Math.max(0, next.energyStored + effectiveSupply - gridDemand)
+    next.energyCapacity ?? 0,
+    Math.max(0, currentStored + effectiveSupply - gridDemand + batteryDischarge)
   );
   next.passiveCashflowDelta = revenue;
   next.avatar.passiveCashflow = revenue;

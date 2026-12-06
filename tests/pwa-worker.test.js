@@ -51,8 +51,8 @@ test('sw.js declares a versioned cache and pre-carries the full shell cargo', ()
   assert.ok(cacheNameMatch, 'sw.js should define CACHE_NAME as "bohogic-shell-vN"');
   assert.equal(
     cacheNameMatch[1],
-    'bohogic-shell-v15',
-    'the purchase cost popup milestone must charter bohogic-shell-v15 so deployed browsers drop the old shell cargo'
+    'bohogic-shell-v16',
+    'battery bank dispatch must charter bohogic-shell-v16 so deployed browsers drop the old shell cargo'
   );
   for (const cargo of SHELL_CARGO) {
     assert.ok(courierSource.includes(cargo), `shell cargo ${cargo} missing from sw.js`);

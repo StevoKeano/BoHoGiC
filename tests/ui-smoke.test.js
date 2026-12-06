@@ -584,6 +584,8 @@ const COMMONS_HELP_COPY_MARKS = [
   'map tap',
   'tap the Radar Map',
   '100 kWh',
+  'actively discharge',
+  '10 kWh/tick',
 ];
 
 test('the HUD carries an i-in-a-circle field guide hatch beside a hidden help panel', async () => {
@@ -1229,6 +1231,37 @@ test('staked-asset counting tallies steward parcels and battery banks across fie
   assert.equal(assets.storageCapacityKwh, 250, 'the HUD summary should expose a storage-capacity alias');
 });
 
+test('saved battery banks get a one-time Stored Energy reserve so discharge has something to spend', async () => {
+  const app = await import('../src/app.js');
+  assert.equal(typeof app.migrateStewardLedger, 'function', 'the console should expose ledger migration');
+
+  const migrated = app.migrateStewardLedger({
+    energyStored: 0,
+    energyCapacity: 900,
+    parcels: [
+      {
+        id: '30.360_-97.970',
+        owner: 'player',
+        nodes: [
+          { type: 'battery', capacityKwh: 100 },
+          { type: 'solar' },
+        ],
+      },
+      {
+        id: '30.365_-97.965',
+        owner: 'player',
+        nodes: [{ kind: 'battery' }],
+      },
+    ],
+  });
+
+  assert.equal(migrated.energyStored, 200, 'known filed banks should receive their rated charge once');
+  assert.equal(migrated.batteryChargeMigrated, true, 'the reserve top-up should be remembered in the ledger');
+
+  const idempotent = app.migrateStewardLedger(migrated);
+  assert.equal(idempotent.energyStored, 200, 'a migrated ledger should not refill after discharge');
+});
+
 test('the HUD repaints steward parcels, batteries, and storage capacity without a browser DOM', async () => {
   const app = await import('../src/app.js');
   assert.equal(typeof app.renderHud, 'function', 'the console should expose HUD rendering for the survey bench');
@@ -1297,6 +1330,7 @@ test('raising a battery bank grows steward storage and repaints the HUD in the s
   assert.equal(stewardState.parcels[0].nodes[0].type, 'battery', 'the node should carry the sim-engine node type');
   assert.equal(stewardState.parcels[0].nodes[0].kind, 'battery', 'the node should also carry the blueprint kind for HUD counting');
   assert.equal(stewardState.energyCapacity, 300, 'battery banks should grow the local energy vault');
+  assert.equal(stewardState.energyStored, 100, 'battery banks should file usable charge into Stored Energy');
   assert.match(
     doc.elements['hud-staked-assets'].textContent,
     /1 battery.*100 kWh storage/,
@@ -1332,6 +1366,7 @@ test('battery raising accepts the map click lng alias, not just the survey lon a
 
   assert.equal(stewardState.parcels[0].nodes.length, 1, 'the map click lng berth should find the same parcel');
   assert.equal(stewardState.energyCapacity, 300, 'the battery bank should still grow the local energy vault');
+  assert.equal(stewardState.energyStored, 100, 'the battery bank should still file usable charge');
 });
 
 test('staking and arming Battery Bank raises the bank from one field tap', async () => {
@@ -1379,6 +1414,7 @@ test('staking and arming Battery Bank raises the bank from one field tap', async
   assert.deepEqual(actions, ['stake', 'raise', 'move'], 'the stake should file before the battery bank is raised');
   assert.equal(result.stakeArmed, false, 'the field tap should consume only the stake arm');
   assert.equal(stewardState.energyCapacity, 300, 'one combined tap should raise battery capacity immediately');
+  assert.equal(stewardState.energyStored, 100, 'one combined tap should file usable charge into Stored Energy');
   assert.equal(stewardState.parcels[0].nodes.length, 1, 'one combined tap should leave a battery node on the parcel');
   assert.match(
     doc.elements['hud-staked-assets'].textContent,

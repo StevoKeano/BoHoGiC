@@ -285,6 +285,76 @@ test('open market: surplus energy stores and capital grows via passive cashflow'
 });
 
 // ---------------------------------------------------------------------------
+// Battery bank dispatch
+// ---------------------------------------------------------------------------
+
+test('battery banks actively discharge into the grid when demand outruns harvest supply', () => {
+  const s = createInitialState();
+  s.capital = 0;
+  s.energyStored = 100;
+  s.energyCapacity = 300;
+  s.parcels.push({
+    id: 'batt',
+    lat: 0,
+    lon: 0,
+    elevation: 100,
+    owner: 'player',
+    integrity: 100,
+    nodes: [
+      {
+        id: 'b1',
+        type: 'battery',
+        kind: 'battery',
+        tier: 1,
+        efficiency: 1.0,
+        capacityKwh: 100,
+      },
+    ],
+  });
+
+  const next = stepSimulationTick(s, {
+    shortwave_radiation: 0,
+    wind_speed_10m: 0,
+  });
+
+  assert.equal(next.energyStored, 100, 'battery discharge should offset the base grid draw at night');
+  assert.equal(next.passiveCashflowDelta, 0, 'battery banks should not masquerade as harvest revenue');
+  assert.equal(next.gridStatus, 'OPERATIONAL');
+});
+
+test('battery discharge cannot pull stored energy below empty', () => {
+  const s = createInitialState();
+  s.capital = 0;
+  s.energyStored = 0;
+  s.energyCapacity = 300;
+  s.parcels.push({
+    id: 'batt',
+    lat: 0,
+    lon: 0,
+    elevation: 100,
+    owner: 'player',
+    integrity: 100,
+    nodes: [
+      {
+        id: 'b1',
+        type: 'battery',
+        kind: 'battery',
+        tier: 1,
+        efficiency: 1.0,
+        capacityKwh: 100,
+      },
+    ],
+  });
+
+  const next = stepSimulationTick(s, {
+    shortwave_radiation: 0,
+    wind_speed_10m: 0,
+  });
+
+  assert.equal(next.energyStored, 0, 'a drained bank should report an empty grid, not negative reserve');
+});
+
+// ---------------------------------------------------------------------------
 // Laffer Curve / Capital Flight rule
 // ---------------------------------------------------------------------------
 

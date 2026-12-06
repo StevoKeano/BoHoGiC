@@ -163,6 +163,27 @@ export function formatStakedAssets(assets) {
   const batteryWord = assets.batteryCount === 1 ? 'battery' : 'batteries';
   return `${assets.parcelCount} ${parcelWord} · ${assets.batteryCount} ${batteryWord} · ${assets.batteryCapacityKwh} kWh storage`;
 }
+export function migrateStewardLedger(stewardState = null) {
+  if (!stewardState || typeof stewardState !== 'object') return stewardState;
+  if (stewardState.batteryChargeMigrated) return stewardState;
+
+  const capacity = Math.max(
+    0,
+    Math.min(
+      stewardState.energyCapacity ?? 0,
+      summarizeStakedAssets(stewardState.parcels ?? []).batteryCapacityKwh ?? 0
+    )
+  );
+  if (capacity > 0) {
+    stewardState.energyStored = Math.min(
+      stewardState.energyCapacity ?? 0,
+      (stewardState.energyStored ?? 0) + capacity
+    );
+  }
+  stewardState.batteryChargeMigrated = true;
+  return stewardState;
+}
+
 function loadLedger() {
   try {
     const raw = globalThis.localStorage.getItem(LEDGER_KEY);
@@ -176,7 +197,7 @@ function loadLedger() {
     ) {
       return createInitialState();
     }
-    return state;
+    return migrateStewardLedger(state);
   } catch {
     return createInitialState();
   }
@@ -698,6 +719,11 @@ export function raiseStructure(blueprintKey, berth, deps = {}) {
   if (capacityKwh) {
     node.capacityKwh = capacityKwh;
     stewardState.energyCapacity = (stewardState.energyCapacity ?? 0) + capacityKwh;
+    stewardState.energyStored = Math.min(
+      stewardState.energyCapacity,
+      (stewardState.energyStored ?? 0) + capacityKwh
+    );
+    stewardState.batteryChargeMigrated = true;
   }
   parcel.nodes.push(node);
 

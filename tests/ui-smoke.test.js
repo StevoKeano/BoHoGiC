@@ -1384,3 +1384,128 @@ test('staking and arming Battery Bank raises the bank from one field tap', async
     'the HUD should show the battery after the combined field tap'
   );
 });
+
+test('battery counting reads blueprint-shaped node aliases and refuses look-alikes', async () => {
+  const app = await import('../src/app.js');
+
+  const assets = app.summarizeStakedAssets(
+    [
+      {
+        id: '30.355_-97.975',
+        owner: 'player',
+        nodes: [
+          { type: 'battery-bank' },
+          { kind: 'Battery Bank' },
+          { node_type: 'battery_bank' },
+          { kind: 'battery-storage' },
+          { label: 'Battery Bank Cart' },
+          { blueprint: 'solar-array' },
+        ],
+      },
+    ],
+    'player'
+  );
+
+  assert.equal(assets.parcelCount, 1, 'the staked parcel should be counted once');
+  assert.equal(assets.batteryCount, 3, 'type, kind, and node_type battery aliases should all tally');
+  assert.equal(assets.batteryCapacityKwh, 300, 'alias banks without a filed kWh should fall back to the 100 kWh charter');
+});
+
+test('staking a parcel repaints the staked-assets HUD before any bank is raised', async () => {
+  const app = await import('../src/app.js');
+  const { getSectorKey } = await import('../src/api-client.js');
+
+  const berth = { lat: 30.355, lng: -97.975 };
+  const parcelId = getSectorKey(berth.lat, berth.lng);
+  const doc = forgeHudConsole();
+  let dividends = 0;
+  const stewardState = {
+    capital: 1000,
+    netWorth: 1000,
+    energyStored: 0,
+    energyCapacity: 200,
+    gridStatus: 'OPERATIONAL',
+    policies: { priceCapStrictness: 0, permitStrictness: 0, redistributionRate: 0 },
+    avatar: { incubatorTier: 1 },
+    parcels: [],
+  };
+
+  const parcel = await app.stakeCurrentParcel(berth, {
+    doc,
+    stewardId: 'player',
+    stewardState,
+    fetchElevation: async () => 118,
+    fileClaim: async () => ({ ok: true }),
+    syncPurse: async () => true,
+    audioWorkshop: { playDividend: () => { dividends += 1; } },
+  });
+
+  assert.ok(parcel, 'a solvent steward should be able to stake the berth');
+  assert.equal(parcel.id, parcelId, 'the staked parcel should be keyed to the surveyed sector');
+  assert.equal(dividends, 1, 'staking should still ring the dividend signal');
+  assert.equal(stewardState.capital, 850, 'the stake should draw its filing cost');
+  assert.equal(
+    doc.elements['hud-staked-assets'].textContent,
+    '1 parcel · 0 batteries · 0 kWh storage',
+    'the HUD should count the fresh stake immediately, with an empty bank tally'
+  );
+});
+
+test('hydrating a filed ledger paints staked parcels and installed banks into the HUD', async () => {
+  const app = await import('../src/app.js');
+  const { createInitialState } = await import('../src/sim-engine.js');
+  assert.equal(typeof app.adoptFiledLedger, 'function', 'the console should expose ledger adoption for the survey bench');
+
+  const bench = forgeStewardBench({ activeBadgeId: 'steward-77' });
+  for (const id of ['hud-networth', 'hud-cashflow', 'hud-energy', 'hud-grid-status', 'hud-staked-assets']) {
+    bench.doc.elements[id] = { textContent: '', dataset: {}, classList: { toggle() {} } };
+  }
+
+  const localState = {
+    ...createInitialState(),
+    capital: 3000,
+    netWorth: 9000,
+    energyStored: 40,
+    energyCapacity: 400,
+    parcels: [
+      {
+        id: '30.355_-97.975',
+        owner: 'steward-77',
+        nodes: [{ type: 'battery', capacity_kwh: 100 }, { type: 'battery' }],
+      },
+      { id: '30.360_-97.970', player_id: 'steward-77', nodes: [{ label: 'Battery Bank' }] },
+      { id: '30.365_-97.965', owner: 'neighboring steward', nodes: [{ type: 'battery' }] },
+    ],
+  };
+
+  const result = await app.hydrateStewardLedger({
+    doc: bench.doc,
+    badgeId: 'steward-77',
+    getState: () => localState,
+    adoptState: (merged, deps = {}) => app.adoptFiledLedger(merged, { ...deps, stewardId: 'steward-77' }),
+    storage: bench.vault,
+    fetchImpl: bench.transport,
+  });
+
+  assert.equal(result.ok, true, 'the filed ledger should hydrate over a rigged console');
+  assert.equal(
+    bench.doc.elements['hud-staked-assets'].textContent,
+    '2 parcels · 3 batteries · 300 kWh storage',
+    'hydration should paint staked parcels and installed banks without waiting on a tick'
+  );
+  assert.equal(bench.doc.elements['hud-energy'].textContent, '40 / 400 kWh', 'the adopted vault should reach the energy readout');
+  assert.equal(bench.doc.elements['hud-networth'].textContent, '$12,000', 'the filed net worth should lead the HUD');
+});
+
+test('the console shell seeds the staked-assets readout in the formatter\'s own phrasing', async () => {
+  const app = await import('../src/app.js');
+  assert.equal(typeof app.formatStakedAssets, 'function', 'the console should expose the staked-assets phrasing');
+
+  const { body } = await probeFeed('/index.html');
+  const seeded = body.match(/<dd id="hud-staked-assets">([^<]*)<\/dd>/)?.[1] ?? '';
+  assert.equal(
+    seeded,
+    app.formatStakedAssets(app.summarizeStakedAssets([], 'nobody')),
+    'the static HUD seed should match what an empty purse renders, so no flash of mismatched copy'
+  );
+});

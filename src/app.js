@@ -74,13 +74,18 @@ function isStewardParcelOwner(parcel, stewardId = stewardBadgeId) {
   );
 }
 
+const BATTERY_NODE_ALIASES = new Set(['battery', 'battery-bank', 'batterybank']);
+
+function batteryNodeAliasToken(value) {
+  if (typeof value !== 'string') return null;
+  const token = value.trim().toLowerCase().replace(/[\s_]+/g, '-');
+  return BATTERY_NODE_ALIASES.has(token) ? token : null;
+}
+
 function isBatteryNode(node) {
   if (!node) return false;
-  return (
-    node.kind === 'battery' ||
-    node.type === 'battery' ||
-    node.blueprint === 'battery-bank' ||
-    node.label === 'Battery Bank'
+  return [node.kind, node.type, node.node_type, node.blueprint, node.label].some(
+    (value) => batteryNodeAliasToken(value) !== null
   );
 }
 
@@ -118,7 +123,7 @@ export function summarizeStakedAssets(parcels = [], stewardId = stewardBadgeId) 
   };
 }
 
-function formatStakedAssets(assets) {
+export function formatStakedAssets(assets) {
   const parcelWord = assets.parcelCount === 1 ? 'parcel' : 'parcels';
   const batteryWord = assets.batteryCount === 1 ? 'battery' : 'batteries';
   return `${assets.parcelCount} ${parcelWord} · ${assets.batteryCount} ${batteryWord} · ${assets.batteryCapacityKwh} kWh storage`;
@@ -795,14 +800,16 @@ function simulationTick() {
 }
 
 // adopt a ledger the steward relay handed back (hydration / badge link): the
-// merged purse becomes the local truth, etched to the vault and re-rendered
-function adoptFiledLedger(merged) {
-  if (!merged) return;
+// merged purse becomes the local truth, etched to the vault and re-rendered so
+// staked parcels and battery banks surface in the HUD the moment they hydrate
+export function adoptFiledLedger(merged, { doc = globalThis.document, stewardId = stewardBadgeId } = {}) {
+  if (!merged) return false;
   state = merged;
   saveLedger(state);
-  renderAll();
-  renderIncubatorLadder();
+  renderAll({ doc, stewardState: state, stewardId });
+  renderIncubatorLadder({ doc, stewardState: state });
   incubatorHandle?.update?.();
+  return true;
 }
 
 export function soundingTheSignals(previous, next, { synth: workshop = synth } = {}) {
@@ -1269,7 +1276,7 @@ export function attachStewardBadge({
       JSON.stringify(stewardLedgerPapers(merged, badgeId, clock())),
       storage
     );
-    adoptState?.(merged);
+    adoptState?.(merged, { doc });
     refreshIncubatorProps?.();
     onBadgeLinked?.(badgeId);
     lastFiledMs = clock();
@@ -1346,7 +1353,7 @@ export async function hydrateStewardLedger({
   }
 
   const merged = reconcileStewardLedger(localLedger, packet.player, { forceRemote: false });
-  adoptState?.(merged);
+  adoptState?.(merged, { doc });
   etchStewardShelf(
     STEWARD_BADGE_SHELF,
     JSON.stringify(stewardLedgerPapers(merged, claimed, clock())),
